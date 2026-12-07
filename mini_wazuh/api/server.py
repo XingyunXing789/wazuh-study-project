@@ -1,20 +1,25 @@
-"""REST API + web dashboard.
+"""REST API + web dashboard, protected by a token.
 
-Real code: api/ (connexion/Flask app) + framework/ (Python business
-logic that talks to the daemons over unix sockets). Real Wazuh listens
-on port 55000 — we do the same.
+Real code: api/ (connexion/Flask app) + framework/ security/RBAC (real
+Wazuh uses JWT logins and role-based access). Our lite version:
+on startup the manager generates a random token and saves it to
+data/api_token.txt; every API call must send
+    Authorization: Bearer <token>
+The dashboard gets the token injected automatically when served at /.
 
 Endpoints:
-  GET  /               -> web dashboard (api/dashboard.html)
-  GET  /stats          -> counters for the dashboard
-  GET  /agents         -> agent list with online/offline status
-  GET  /alerts?limit=N -> most recent alerts
-  GET  /rules          -> loaded detection rules
-  POST /agents         -> manual agent registration
-  POST /rules/reload   -> reload ruleset from disk
+  GET  /                        -> web dashboard (token auto-injected)
+  GET  /stats                   -> counters
+  GET  /analytics               -> chart data
+  GET  /agents                  -> agents
+  GET  /alerts?limit=N&level=L&min_level=M&agent=NAME
+  GET  /rules                   -> loaded rules
+  POST /agents                  -> manual registration
+  POST /rules/reload            -> reload ruleset
 """
 import json
 import os
+import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -26,9 +31,25 @@ DASHBOARD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                               "dashboard.html")
 
 
+def _load_or_create_token(data_dir):
+    """Persistent per-installation API token (framework/security lite)."""
+    os.makedirs(data_dir, exist_ok=True)
+    path = os.path.join(data_dir, "api_token.txt")
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            token = f.read().strip()
+        if token:
+            return token
+    token = secrets.token_hex(16)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(token)
+    return token
+
+
 class ApiHandler(BaseHTTPRequestHandler):
     store: Store = None          # injected by start_api()
     engine: RuleEngine = None
+    token: str = ""
 
     def _send(self, code, payload, content_type="application/json"):
         body = payload if isinstance(payload, bytes) else \
@@ -39,17 +60,41 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _authorized(self):
+        return self.headers.get("Authorization") == f"Bearer {self.token}"
+
+    def _filter_alerts(self, q):
+        alerts = self.store.list_alerts(int(q.get("limit", ["100"])[0]))
+        if "level" in q:
+            lvl = int(q["level"][0])
+            alerts = [a for a in alerts if a["rule"]["level"] == lvl]
+        if "min_level" in q:
+            ml = int(q["min_level"][0])
+            alerts = [a for a in alerts if a["rule"]["level"] >= ml]
+        if "agent" in q:
+            name = q["agent"][0]
+            alerts = [a for a in alerts if name in a["agent"]]
+        return alerts
+
     def do_GET(self):
         parsed = urlparse(self.path)
         route = parsed.path.rstrip("/") or "/"
         if route == "/":
-            with open(DASHBOARD_FILE, "rb") as f:
-                self._send(200, f.read(), "text/html; charset=utf-8")
-        elif route == "/agents":
+            with open(DASHBOARD_FILE, "r", encoding="utf-8") as f:
+                html = f.read().replace("__API_TOKEN__", self.token)
+            self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if not self._authorized():
+            self._send(401, {"error": "unauthorized: send header "
+                             "'Authorization: Bearer <token>' "
+                             "(token file: mini_wazuh/data/api_token.txt)"})
+            return
+        q = parse_qs(parsed.query)
+        if route == "/agents":
             self._send(200, {"data": self.store.list_agents()})
         elif route == "/alerts":
-            limit = int(parse_qs(parsed.query).get("limit", ["100"])[0])
-            self._send(200, {"data": self.store.list_alerts(limit)})
+            alerts = self._filter_alerts(q)
+            self._send(200, {"data": alerts, "count": len(alerts)})
         elif route == "/rules":
             self._send(200, {"data": self.engine.rules})
         elif route == "/stats":
@@ -60,6 +105,9 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._send(404, {"error": f"unknown route {route}"})
 
     def do_POST(self):
+        if not self._authorized():
+            self._send(401, {"error": "unauthorized"})
+            return
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length) or b"{}")
         if self.path == "/agents":
@@ -80,8 +128,9 @@ def start_api(host="127.0.0.1", port=55000, store=None, engine=None):
     """Start the API in a background thread, like the wazuh-apid service."""
     ApiHandler.store = store or Store()
     ApiHandler.engine = engine or RuleEngine()
+    ApiHandler.token = _load_or_create_token(ApiHandler.store.data_dir)
     srv = ThreadingHTTPServer((host, port), ApiHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     print(f"[api] listening on http://{host}:{port}  "
-          f"(/ = dashboard, /agents /alerts /rules /stats)")
+          f"(auth token saved to {ApiHandler.store.data_dir}/api_token.txt)")
     return srv

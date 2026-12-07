@@ -17,12 +17,25 @@ import sys
 import urllib.request
 
 API = "http://127.0.0.1:55000"
+TOKEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "mini_wazuh", "data", "api_token.txt")
 BLOCKLIST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "mini_wazuh", "data", "blocklist.txt")
 
 
+def _auth_headers():
+    """The manager generates data/api_token.txt on first start."""
+    if os.path.exists(TOKEN_FILE):
+        with open(TOKEN_FILE, "r", encoding="utf-8") as f:
+            token = f.read().strip()
+        if token:
+            return {"Authorization": f"Bearer {token}"}
+    return {}
+
+
 def get(path):
-    with urllib.request.urlopen(API + path, timeout=10) as r:
+    req = urllib.request.Request(API + path, headers=_auth_headers())
+    with urllib.request.urlopen(req, timeout=10) as r:
         return json.load(r)
 
 
@@ -66,7 +79,7 @@ def cmd_rules(_):
 
 def cmd_reload(_):
     req = urllib.request.Request(API + "/rules/reload", data=b"{}",
-                                 method="POST")
+                                 method="POST", headers=_auth_headers())
     with urllib.request.urlopen(req, timeout=10) as r:
         print(json.load(r)["data"])
 

@@ -102,12 +102,14 @@
 
 <script>
 const API = location.origin;  // dashboard is served by the manager itself
+const API_TOKEN = "__API_TOKEN__";  // injected by the API server
+const AUTH = { "Authorization": "Bearer " + API_TOKEN };
 function badgeLevel(lvl) {
   const cls = lvl >= 10 ? "b-high" : lvl >= 7 ? "b-mid" : "b-low";
   return `<span class="badge ${cls}">${lvl}</span>`;
 }
 async function getJSON(path) {
-  const r = await fetch(API + path);
+  const r = await fetch(API + path, { headers: AUTH });
   if (!r.ok) throw new Error(path + " -> " + r.status);
   return r.json();
 }

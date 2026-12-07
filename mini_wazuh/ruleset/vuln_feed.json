@@ -1,0 +1,20 @@
+[
+  {
+    "cve_id": "CVE-2023-43804",
+    "package": "urllib3",
+    "vulnerable_below": "1.26.18",
+    "summary": "urllib3 does not remove the cookie header on redirects, leaking credentials"
+  },
+  {
+    "cve_id": "CVE-2023-32681",
+    "package": "requests",
+    "vulnerable_below": "2.31.0",
+    "summary": "Requests leaks Proxy-Authorization header to destination servers on HTTPS redirects"
+  },
+  {
+    "cve_id": "CVE-2024-34064",
+    "package": "jinja2",
+    "vulnerable_below": "3.1.4",
+    "summary": "Jinja2 xmlattr key filter allows unsafe attribute injection"
+  }
+]

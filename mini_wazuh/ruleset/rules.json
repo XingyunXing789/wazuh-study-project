@@ -33,6 +33,16 @@
   },
   {
     "id": 100005,
+    "level": 10,
+    "name": "brute_force_attempt",
+    "applies_to": "log",
+    "pattern": "(?i)(failed password|authentication failure)",
+    "frequency": { "count": 3, "seconds": 60 },
+    "response": "block_ip",
+    "description": "Multiple authentication failures: brute-force attempt (like sshd rule 5712) — triggers active response"
+  },
+  {
+    "id": 100006,
     "level": 3,
     "name": "generic_error",
     "applies_to": "log",

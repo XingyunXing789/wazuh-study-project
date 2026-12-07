@@ -8,6 +8,7 @@ Usage:
   python mw.py agents            list registered agents
   python mw.py rules             list loaded detection rules
   python mw.py reload            reload the ruleset on the manager
+  python mw.py purge [days]      delete alerts older than N days (default 30)
   python mw.py blocklist         show IPs blocked by active response
 """
 import argparse
@@ -88,6 +89,17 @@ def cmd_reload(_):
         print(json.load(r)["data"])
 
 
+def cmd_purge(args):
+    """Retention: delete alerts older than N days on the manager."""
+    req = urllib.request.Request(
+        API + "/alerts/purge",
+        data=json.dumps({"days": args.days}).encode("utf-8"),
+        method="POST",
+        headers={**_auth_headers(), "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        print(json.load(r)["data"])
+
+
 def cmd_blocklist(_):
     if os.path.exists(BLOCKLIST):
         with open(BLOCKLIST, "r", encoding="utf-8") as f:
@@ -105,10 +117,12 @@ def main():
     sub.add_parser("agents")
     sub.add_parser("rules")
     sub.add_parser("reload")
+    p_purge = sub.add_parser("purge")
+    p_purge.add_argument("days", nargs="?", type=int, default=30)
     sub.add_parser("blocklist")
     args = parser.parse_args()
     {"status": cmd_status, "alerts": cmd_alerts, "agents": cmd_agents,
-     "rules": cmd_rules, "reload": cmd_reload,
+     "rules": cmd_rules, "reload": cmd_reload, "purge": cmd_purge,
      "blocklist": cmd_blocklist}[args.cmd](args)
 
 

@@ -133,12 +133,14 @@ class Store:
                                  if lvl is not None and lvl >= 10),
         }
 
-    def analytics(self):
+    def analytics(self, rule_tactics=None):
         """Data for the dashboard charts.
 
         - per_minute: alert count for each of the last 60 minutes
           (bucket key = 'YYYY-MM-DD HH:MM', matching the stored timestamp text)
         - top_rules: noisiest rules, like Wazuh dashboards' top rule widget
+        - by_tactic: alert counts grouped by MITRE ATT&CK tactic; needs the
+          caller to pass {rule_id: tactic} (the engine knows the ruleset)
         """
         with self.lock, self._connect() as db:
             rows = dict(db.execute(
@@ -151,14 +153,35 @@ class Store:
             by_level = dict(db.execute(
                 "SELECT rule_level, COUNT(*) FROM alerts GROUP BY rule_level"
             ).fetchall())
+            per_rule = dict(db.execute(
+                "SELECT rule_id, COUNT(*) FROM alerts GROUP BY rule_id"
+            ).fetchall())
         now = time.time()
         per_minute = []
         for i in range(59, -1, -1):
             key = time.strftime("%Y-%m-%d %H:%M", time.localtime(now - i * 60))
             per_minute.append({"bucket": key[11:], "count": rows.get(key, 0)})
+        by_tactic = {}
+        if rule_tactics is not None:
+            for rule_id, count in per_rule.items():
+                tactic = rule_tactics.get(rule_id, "Unmapped")
+                by_tactic[tactic] = by_tactic.get(tactic, 0) + count
         return {
             "per_minute": per_minute,
             "top_rules": [{"rule_id": r[0], "rule_name": r[1], "count": r[2]}
                           for r in top_rules],
             "by_level": {str(k): v for k, v in by_level.items()},
+            "by_tactic": by_tactic,
         }
+
+    def purge_alerts(self, keep_days):
+        """Delete alerts older than `keep_days` days (retention policy).
+
+        Timestamps are stored as 'YYYY-MM-DD HH:MM:SS' local time, so a
+        string comparison against the same format is a correct date filter.
+        """
+        cutoff = time.strftime("%Y-%m-%d %H:%M:%S",
+                               time.localtime(time.time() - keep_days * 86400))
+        with self.lock, self._connect() as db:
+            cur = db.execute("DELETE FROM alerts WHERE timestamp < ?", (cutoff,))
+            return cur.rowcount

@@ -17,6 +17,8 @@ written in pure Python (standard library only, zero dependencies).
 | File integrity monitoring (SHA256 + size/mtime, ignore lists) | `mini_wazuh/agent/syscheck.py` | `src/syscheckd/` |
 | Encrypted framing protocol (XOR keystream + HMAC, length-prefixed) | `mini_wazuh/protocol.py` | `src/shared/` (AES) |
 | **Per-agent enrollment keys** (unique key issued at first contact, spoof rejection) | `manager/remoted.py` + `agent/client_agent.py` | `src/os_auth/` + `src/remoted/` |
+| **Config files** (agent.conf.json / manager.conf.json, validated) | `mini_wazuh/config.py` | `etc/ossec.conf` |
+| **Alert retention** (purge old alerts) | `store.purge_alerts` + `mw.py purge` | indexer lifecycle policy |
 | Event receiver on port **1514** | `mini_wazuh/manager/remoted.py` | `src/remoted/` |
 | Rule engine with regex rules, **frequency** rules and **cross-agent correlation** | `mini_wazuh/manager/engine.py` | `src/engine/` (v5) / `analysisd` (v4) |
 | **MITRE ATT&CK tags** on rules and alerts | `mini_wazuh/ruleset/rules.json` | ruleset MITRE mappings |
@@ -24,7 +26,7 @@ written in pure Python (standard library only, zero dependencies).
 | Vulnerability detection lite (package inventory vs CVE feed) | `mini_wazuh/manager/vuln.py` | `src/wazuh_modules/vulnerability_scanner/` |
 | Agent registry in **SQLite** + heartbeat/offline detection | `mini_wazuh/manager/store.py` | `src/wazuh_db/` |
 | REST API on port **55000** (bearer-token auth, query filters) | `mini_wazuh/api/server.py` | `api/` + `framework/` |
-| Web dashboard (auto-refresh, analytics charts) | `mini_wazuh/api/dashboard.html` | `wazuh-dashboard` |
+| Web dashboard (auto-refresh, line/severity/tactic charts) | `mini_wazuh/api/dashboard.html` | `wazuh-dashboard` |
 | CLI client | `mw.py` | `manage_agents` / `wazuh-control` |
 
 ## Quickstart
@@ -58,19 +60,32 @@ python mw.py blocklist                            # see the blocked IP
 ```powershell
 python mw.py status      # agents + alert counters
 python mw.py alerts 20   # latest alerts
-python mw.py rules       # loaded rules (incl. frequency / response flags)
+python mw.py rules       # loaded rules (incl. frequency / response / MITRE flags)
 python mw.py reload      # hot-reload the ruleset on the manager
+python mw.py purge 30    # retention: delete alerts older than 30 days
 ```
 
 ### Tests
 
 ```powershell
-python -m unittest tests.test_engine -v   # unit tests (engine + protocol)
-python tests/smoke_test.py                # end-to-end (alt ports, temp data dir)
+python -m unittest tests.test_engine tests.test_config -v   # unit tests
+python tests/smoke_test.py                                  # end-to-end
 ```
 
 ## Configuration
 
+Two JSON files, designed like `ossec.conf` but beginner-friendly:
+
+| File | Applies to | Key settings |
+|---|---|---|
+| `mini_wazuh/agent.conf.json` | `run_agent.py` | `name`, `manager_host`, `manager_port`, `interval`, `watch_dirs`, `log_files`, `ignore_patterns`, `key_file` |
+| `mini_wazuh/manager.conf.json` | `run_manager.py` | `host`, `remote_port`, `api_port`, `data_dir`, `retention_days` |
+
+- Defaults live in `mini_wazuh/config.py`; a config file only overrides what it
+  needs (deep merge). **Unknown keys raise a clear error** — typos like
+  `watch_dir` vs `watch_dirs` are caught at startup instead of failing silently.
+- Relative paths are resolved against the project root.
+- `retention_days > 0` purges old alerts automatically on every manager start.
 - **Rules**: `mini_wazuh/ruleset/rules.json` — each rule has `id`, `level`, `name`,
   `applies_to` (`log`/`integrity`), regex `pattern`, optional
   `frequency` (`{"count": N, "seconds": T}`), optional `"correlate": "all_agents"`
@@ -108,15 +123,18 @@ mini_wazuh/
 ├── api/              server.py (token auth) · dashboard.html (charts)
 ├── ruleset/          rules.json (frequency/correlate/mitre) · vuln_feed.json
 ├── protocol.py       framed 'encrypted' transport with per-agent keys
+├── config.py         ossec.conf-style JSON config loader (agent/manager)
+├── agent.conf.json   -> run_agent.py settings
+├── manager.conf.json -> run_manager.py settings
 └── data/             runtime state (gitignored)
 run_manager.py  run_agent.py  mw.py
-tests/          test_engine.py · smoke_test.py
+tests/          test_engine.py · test_config.py · smoke_test.py
 ```
 
 ## Ideas for your own improvements
 
 - real AES via the `cryptography` package (keep the enrollment handshake)
-- agent-side config file (`agent.conf`) instead of constructor arguments
+- manager config: per-rule enable/disable list (like `<rule id="...">` overrides)
 - alert severity decay / rule grouping by tactic
 - multiple agents over the real network (change `manager_host`)
 - replace the XOR layer after learning why it is not real crypto

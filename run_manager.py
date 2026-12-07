@@ -1,11 +1,12 @@
 """Entry point for the manager side.
 
 Run:  python run_manager.py
+All settings come from mini_wazuh/manager.conf.json (see mini_wazuh/config.py).
 Starts the manager pieces, mirroring real Wazuh daemons:
   - remoted (TCP 1514, encrypted agent events)     -> src/remoted/
   - engine  (rule matching, frequency, responses)  -> src/engine/ (v5)
   - wazuh-db simulation (SQLite agent registry)    -> src/wazuh_db/
-  - vulnerability detector + active response       -> src/wazuh_modules/vulnerability_scanner/, src/os_execd/
+  - vulnerability detector + active response       -> src/wazuh_modules/, src/os_execd/
   - api + web dashboard (port 55000)               -> api/ + framework/
 """
 import os
@@ -14,28 +15,44 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from mini_wazuh.api.server import start_api
+from mini_wazuh.config import DEFAULT_MANAGER, load_config, resolve_paths
 from mini_wazuh.manager.active_response import ActiveResponse
 from mini_wazuh.manager.engine import RuleEngine
-from mini_wazuh.manager.remoted import FEED_FILE, RemotedServer
+from mini_wazuh.manager.remoted import RemotedServer
 from mini_wazuh.manager.store import Store
-from mini_wazuh.api.server import start_api
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+CONF_FILE = os.path.join(BASE, "mini_wazuh", "manager.conf.json")
 
 
 def main():
-    store = Store()
+    cfg = resolve_paths(load_config(CONF_FILE, DEFAULT_MANAGER, "manager"),
+                        BASE, ("data_dir",))
+
+    store = Store(data_dir=cfg["data_dir"])
     engine = RuleEngine()
     ar = ActiveResponse(store.data_dir)
-    remoted = RemotedServer(store=store, engine=engine, ar=ar)
+    remoted = RemotedServer(host=cfg["host"], port=cfg["remote_port"],
+                            store=store, engine=engine, ar=ar)
 
     print("=" * 62)
-    print("Mini-Wazuh Manager v2  (press Ctrl+C to stop)")
+    print("Mini-Wazuh Manager v3  (press Ctrl+C to stop)")
+    print(f"config: {CONF_FILE}")
     print("=" * 62)
     remoted.start()
-    start_api(store=store, engine=engine)
+    start_api(host=cfg["host"], port=cfg["api_port"], store=store, engine=engine)
     print(f"[engine] {len(engine.rules)} rules loaded from ruleset/rules.json")
     print(f"[vulndb] {len(remoted.vuln.feed)} CVE feed entries loaded")
     print(f"[store ] SQLite database: {store.db_path}")
-    print(f"[dashboard] open http://127.0.0.1:55000/  in your browser")
+
+    if cfg["retention_days"] > 0:
+        removed = store.purge_alerts(cfg["retention_days"])
+        print(f"[store ] retention {cfg['retention_days']}d -> "
+              f"purged {removed} old alerts")
+
+    print(f"[dashboard] open http://{cfg['host']}:{cfg['api_port']}/  "
+          f"in your browser")
 
     try:
         while True:

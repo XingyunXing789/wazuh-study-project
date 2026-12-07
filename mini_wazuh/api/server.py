@@ -100,7 +100,11 @@ class ApiHandler(BaseHTTPRequestHandler):
         elif route == "/stats":
             self._send(200, self.store.stats())
         elif route == "/analytics":
-            self._send(200, self.store.analytics())
+            rule_tactics = {
+                r["id"]: r.get("mitre", {}).get("tactic", "Unmapped")
+                for r in self.engine.rules
+            }
+            self._send(200, self.store.analytics(rule_tactics))
         else:
             self._send(404, {"error": f"unknown route {route}"})
 
@@ -117,6 +121,10 @@ class ApiHandler(BaseHTTPRequestHandler):
         elif self.path == "/rules/reload":
             self.engine.load_rules()
             self._send(200, {"data": f"{len(self.engine.rules)} rules loaded"})
+        elif self.path == "/alerts/purge":
+            days = int(body.get("days", 30))
+            removed = self.store.purge_alerts(days)
+            self._send(200, {"data": f"{removed} alerts older than {days}d purged"})
         else:
             self._send(404, {"error": "not found"})
 

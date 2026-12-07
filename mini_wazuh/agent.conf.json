@@ -1,0 +1,12 @@
+{
+  "agent": {
+    "name": "mini-agent-1",
+    "manager_host": "127.0.0.1",
+    "manager_port": 1514,
+    "interval": 5.0,
+    "watch_dirs": ["mini_wazuh/watched"],
+    "log_files": ["mini_wazuh/watched/sample.log"],
+    "ignore_patterns": ["*.tmp"],
+    "key_file": "mini_wazuh/data/agent_key.json"
+  }
+}

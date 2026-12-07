@@ -1,0 +1,9 @@
+{
+  "manager": {
+    "host": "127.0.0.1",
+    "remote_port": 1514,
+    "api_port": 55000,
+    "data_dir": "mini_wazuh/data",
+    "retention_days": 0
+  }
+}

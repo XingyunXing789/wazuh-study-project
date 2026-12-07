@@ -73,6 +73,8 @@
         <thead><tr><th>Rule</th><th>Alerts</th></tr></thead>
         <tbody></tbody>
       </table>
+      <h2 style="margin-top: 1rem;">Alerts by MITRE tactic</h2>
+      <div id="tacticbars"></div>
     </section>
   </div>
 
@@ -155,6 +157,19 @@ function renderBars(el, byLevel) {
     </div>`).join("") || "<div class='muted'>no alerts yet</div>";
 }
 
+/* --- Horizontal bar chart: alerts per MITRE ATT&CK tactic --- */
+function renderTacticBars(el, byTactic) {
+  const entries = Object.entries(byTactic || {}).sort((a, b) => b[1] - a[1]);
+  const max = Math.max(1, ...entries.map(e => e[1]));
+  el.innerHTML = entries.map(([tactic, c]) => `
+    <div class="bar-row">
+      <span class="bar-lbl" style="width:7.5rem;text-align:right;">${tactic}</span>
+      <div class="bar-track"><div class="bar-fill bf-mid"
+        style="width:${(c / max * 100).toFixed(1)}%"></div></div>
+      <span class="bar-num">${c}</span>
+    </div>`).join("") || "<div class='muted'>no alerts yet</div>";
+}
+
 async function refresh() {
   try {
     const [stats, alerts, agents, rules, ana] = await Promise.all([
@@ -170,6 +185,7 @@ async function refresh() {
 
     renderLine(document.getElementById("linechart"), ana.per_minute);
     renderBars(document.getElementById("bars"), ana.by_level);
+    renderTacticBars(document.getElementById("tacticbars"), ana.by_tactic);
     document.querySelector("#t-top tbody").innerHTML = ana.top_rules.map(r =>
       `<tr><td>[${r.rule_id}] ${r.rule_name}</td><td>${r.count}</td></tr>`)
       .join("") || `<tr><td colspan="2" class="muted">no data</td></tr>`;

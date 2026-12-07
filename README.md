@@ -4,7 +4,8 @@
 
 An educational, from-scratch rebuild of the core architecture of
 [Wazuh](https://github.com/wazuh/wazuh) — the open-source security platform (XDR/SIEM) —
-written in pure Python (standard library only, zero dependencies).
+written in pure Python (standard library only by default; an optional
+`cryptography` install enables real AES-256-GCM).
 
 > Study project. Not affiliated with Wazuh; do not use in production.
 > License note: the Wazuh reference project is GPLv2/AGPLv3 — this rebuild is an
@@ -17,7 +18,8 @@ written in pure Python (standard library only, zero dependencies).
 | Agent daemon | `mini_wazuh/agent/client_agent.py` | `src/client-agent/` |
 | Log collection (multi-file tail) | `mini_wazuh/agent/logcollector.py` | `src/logcollector/` |
 | File integrity monitoring (SHA256 + size/mtime, ignore lists) | `mini_wazuh/agent/syscheck.py` | `src/syscheckd/` |
-| Encrypted framing protocol (XOR keystream + HMAC, length-prefixed) | `mini_wazuh/protocol.py` | `src/shared/` (AES) |
+| Encrypted transport: **AES-256-GCM** when `cryptography` is installed, else stdlib XOR+HMAC; self-describing frames | `mini_wazuh/protocol.py` | `src/shared/` (AES) |
+| **Ruleset auto-reload** (watches rules.json, 2 s poll) | `run_manager._watch_rules` | SIGHUP ruleset reload |
 | **Per-agent enrollment keys** (unique key issued at first contact, spoof rejection) | `manager/remoted.py` + `agent/client_agent.py` | `src/os_auth/` + `src/remoted/` |
 | **Config files** (agent.conf.json / manager.conf.json, validated) | `mini_wazuh/config.py` | `etc/ossec.conf` |
 | **Alert retention** (purge old alerts) | `store.purge_alerts` + `mw.py purge` | indexer lifecycle policy |
@@ -43,6 +45,9 @@ python run_manager.py
 # terminal 2 — an agent
 python run_agent.py
 ```
+
+> Optional: `python -m pip install cryptography` upgrades the agent-manager
+> transport from the learning XOR layer to real AES-256-GCM. Nothing else changes.
 
 Then open **http://127.0.0.1:55000/** — the dashboard shows agents, alerts and rules,
 refreshing every 3 seconds.
@@ -89,7 +94,7 @@ Two JSON files, designed like `ossec.conf` but beginner-friendly:
 | File | Applies to | Key settings |
 |---|---|---|
 | `mini_wazuh/agent.conf.json` | `run_agent.py` | `name`, `manager_host`, `manager_port`, `interval`, `watch_dirs`, `log_files`, `ignore_patterns`, `key_file` |
-| `mini_wazuh/manager.conf.json` | `run_manager.py` | `host`, `remote_port`, `api_port`, `data_dir`, `retention_days`, `disabled_rules` |
+| `mini_wazuh/manager.conf.json` | `run_manager.py` | `host`, `remote_port`, `api_port`, `data_dir`, `retention_days`, `disabled_rules`, `auto_reload` |
 
 - Defaults live in `mini_wazuh/config.py`; a config file only overrides what it
   needs (deep merge). **Unknown keys raise a clear error** — typos like
@@ -99,6 +104,8 @@ Two JSON files, designed like `ossec.conf` but beginner-friendly:
 - `disabled_rules` (manager): rule ids that stay loaded but never fire — e.g.
   `[100001]` shows a grey "disabled" badge in the dashboard and
   `mw.py rules`, exactly like turning off a rule in the real manager UI.
+- `auto_reload` (manager, default `true`): the manager polls `rules.json` every
+  2 seconds and hot-reloads on change — no restart, no manual reload.
 - **Rules**: `mini_wazuh/ruleset/rules.json` — each rule has `id`, `level`, `name`,
   `applies_to` (`log`/`integrity`), regex `pattern`, optional
   `frequency` (`{"count": N, "seconds": T}`), optional `"correlate": "all_agents"`
@@ -141,14 +148,14 @@ mini_wazuh/
 ├── manager.conf.json -> run_manager.py settings
 └── data/             runtime state (gitignored)
 run_manager.py  run_agent.py  mw.py
-tests/          test_engine.py · test_config.py · smoke_test.py
+tests/          test_engine.py · test_config.py · test_api.py · smoke_test.py
 .github/        workflows/tests.yml (CI: unit + smoke on 3.10–3.12)
 ```
 
 ## Ideas for your own improvements
 
-- real AES via the `cryptography` package (keep the enrollment handshake)
-- scheduled rule reload (watch rules.json mtime) instead of manual reload
-- alert severity decay / rule grouping by tactic
+- severity decay: lower a rule's level when the same event repeats benignly
+- alert deduplication (collapse identical alerts within a window)
 - multiple agents over the real network (change `manager_host`)
-- replace the XOR layer after learning why it is not real crypto
+- push configuration from manager to agents (real Wazuh has agent.conf remoting)
+- TLS certificates for the API instead of a bearer token

@@ -11,10 +11,12 @@ Starts the manager pieces, mirroring real Wazuh daemons:
 """
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from mini_wazuh import protocol
 from mini_wazuh.api.server import start_api
 from mini_wazuh.config import DEFAULT_MANAGER, load_config, resolve_paths
 from mini_wazuh.manager.active_response import ActiveResponse
@@ -24,6 +26,25 @@ from mini_wazuh.manager.store import Store
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CONF_FILE = os.path.join(BASE, "mini_wazuh", "manager.conf.json")
+
+
+def _watch_rules(engine, interval=2.0):
+    """Auto-reload rules.json when it changes (like a SIGHUP ruleset reload)."""
+    try:
+        last = engine.rules_mtime()
+    except OSError:
+        return
+    while True:
+        time.sleep(interval)
+        try:
+            current = engine.rules_mtime()
+        except OSError:
+            continue
+        if current != last:
+            engine.load_rules()
+            last = current
+            print(f"[engine] rules.json changed -> reloaded "
+                  f"{len(engine.rules)} rules")
 
 
 def main():
@@ -44,6 +65,10 @@ def main():
     start_api(host=cfg["host"], port=cfg["api_port"], store=store, engine=engine)
     print(f"[engine] {len(engine.rules)} rules loaded from ruleset/rules.json"
           + (f" ({len(engine.disabled)} disabled)" if engine.disabled else ""))
+    print(f"[proto ] transport: {protocol.describe()}")
+    if cfg["auto_reload"]:
+        threading.Thread(target=_watch_rules, args=(engine,), daemon=True).start()
+        print("[engine] auto-reload enabled (rules.json polled every 2s)")
     print(f"[vulndb] {len(remoted.vuln.feed)} CVE feed entries loaded")
     print(f"[store ] SQLite database: {store.db_path}")
 

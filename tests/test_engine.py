@@ -1,10 +1,13 @@
 """Unit tests for the rule engine (run: python -m unittest tests.test_engine)."""
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from mini_wazuh import protocol
 from mini_wazuh.manager.engine import RuleEngine
 from mini_wazuh.protocol import encode, decode
 
@@ -83,11 +86,49 @@ class TestProtocol(unittest.TestCase):
         for plain in [b"hello", os.urandom(1), os.urandom(5000)]:
             self.assertEqual(decode(encode(plain)), plain)
 
+    def test_xor_round_trip(self):
+        for plain in [b"hello", os.urandom(4096)]:
+            self.assertEqual(decode(encode(plain, mode="xor")), plain)
+
+    @unittest.skipUnless(protocol.HAS_AES, "cryptography not installed")
+    def test_aes_round_trip_and_frame_version(self):
+        blob = encode(b"top secret", mode="aes")
+        self.assertEqual(blob[0:1], b"\x02")
+        self.assertEqual(decode(blob), b"top secret")
+
     def test_tamper_detected(self):
-        blob = bytearray(encode(b"secret message"))
-        blob[30] ^= 0xFF          # flip one ciphertext bit
-        with self.assertRaises(ValueError):
-            decode(bytes(blob))
+        for mode in ("xor", "aes"):
+            if mode == "aes" and not protocol.HAS_AES:
+                continue
+            blob = bytearray(encode(b"secret message", mode=mode))
+            blob[35] ^= 0xFF          # flip one ciphertext bit
+            with self.assertRaises(Exception):
+                decode(bytes(blob))
+
+
+class TestRulesReload(unittest.TestCase):
+    def test_reload_picks_up_file_changes_and_keeps_disabled(self):
+        tmp = tempfile.mkdtemp(prefix="mw_rules_")
+        path = os.path.join(tmp, "rules.json")
+        rule_a = {"id": 1, "level": 3, "name": "alpha", "applies_to": "log",
+                  "pattern": "alpha", "description": "d"}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([rule_a], f)
+        engine = RuleEngine(rules_file=path, disabled={1})
+        self.assertEqual(engine.analyze(log_event("alpha")), [])  # disabled
+
+        rule_b = {"id": 2, "level": 4, "name": "beta", "applies_to": "log",
+                  "pattern": "alpha", "description": "d"}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([rule_a, rule_b], f)
+        engine.load_rules()
+        alerts = engine.analyze(log_event("alpha"))
+        self.assertEqual([a["rule"]["id"] for a in alerts], [2])
+        self.assertIsInstance(engine.rules_mtime(), float)
+
+
+if __name__ == "__main__":
+    unittest.main()
 
 
 class TestDisabledAndTester(unittest.TestCase):

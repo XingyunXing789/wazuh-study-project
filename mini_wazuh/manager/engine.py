@@ -20,6 +20,7 @@ import collections
 import json
 import os
 import re
+import threading
 import time
 
 RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ruleset", "rules.json")
@@ -31,19 +32,28 @@ class RuleEngine:
         self.rules = []
         self.disabled = {int(r) for r in (disabled or [])}
         self._counters = {}     # {(rule_id, agent): deque[timestamps]}
+        self._lock = threading.Lock()   # reload vs. analyze threads
         self.load_rules()
 
     def load_rules(self):
         """(Re)load rules from disk, sorted by id. Resets frequency counters.
 
-        "enabled" is stamped on every rule from the disabled set, so the
-        API/dashboard can show which rules are turned off.
+        Safe to call while other threads analyze events: parsing happens
+        outside the lock and the swap inside it is a single assignment.
+        "enabled" is stamped from the disabled set so the API/dashboard
+        can show which rules are turned off.
         """
         with open(self.rules_file, "r", encoding="utf-8") as f:
-            self.rules = sorted(json.load(f), key=lambda r: r["id"])
-        for rule in self.rules:
+            rules = sorted(json.load(f), key=lambda r: r["id"])
+        for rule in rules:
             rule["enabled"] = rule["id"] not in self.disabled
-        self._counters = {}
+        with self._lock:
+            self.rules = rules
+            self._counters = {}
+
+    def rules_mtime(self):
+        """Last modification time of rules.json — used by the auto-reloader."""
+        return os.path.getmtime(self.rules_file)
 
     def set_disabled(self, rule_ids):
         """Change the disabled set at runtime (e.g. from a future endpoint)."""

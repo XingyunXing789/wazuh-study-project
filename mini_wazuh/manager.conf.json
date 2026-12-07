@@ -5,6 +5,7 @@
     "api_port": 55000,
     "data_dir": "mini_wazuh/data",
     "retention_days": 0,
-    "disabled_rules": []
+    "disabled_rules": [],
+    "auto_reload": true
   }
 }

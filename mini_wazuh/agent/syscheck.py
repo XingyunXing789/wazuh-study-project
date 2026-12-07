@@ -1,9 +1,15 @@
 """Syscheck: file integrity monitoring (FIM).
 
 Real code: src/syscheckd/ — watches files/registries, hashes them and
-reports who/what/when changed. Here we hash files with SHA256 and
-detect added / modified / deleted files between two scans.
+reports who/what/when changed.
+
+New in v2:
+  - each entry also reports size and mtime (like real FIM attributes)
+  - ignore_patterns: fnmatch-style globs, like real <ignore> entries in
+    ossec.conf (e.g. "*.log", "*/temp/*")
+  - multiple watched directories
 """
+import fnmatch
 import hashlib
 import os
 
@@ -17,33 +23,51 @@ def sha256_of(path, chunk_size=65536):
 
 
 class SyscheckScanner:
-    def __init__(self, watch_dir):
-        self.watch_dir = os.path.abspath(watch_dir)
-        os.makedirs(self.watch_dir, exist_ok=True)
-        self.last_state = {}     # {relative_path: sha256}
+    def __init__(self, watch_dirs, ignore_patterns=None):
+        self.watch_dirs = [os.path.abspath(d) for d in watch_dirs]
+        for d in self.watch_dirs:
+            os.makedirs(d, exist_ok=True)
+        self.ignore_patterns = ignore_patterns or []
+        self.last_state = {}     # {abs_path: {"sha256":..., "size":..., "mtime":...}}
+
+    def _ignored(self, full_path):
+        norm = full_path.replace("\\", "/")
+        for pattern in self.ignore_patterns:
+            if fnmatch.fnmatch(os.path.basename(full_path), pattern):
+                return True
+            if fnmatch.fnmatch(norm, pattern.replace("\\", "/")):
+                return True
+        return False
 
     def scan(self):
-        """Scan watch_dir, return events for changes since last scan."""
+        """Scan watch_dirs, return events for changes since last scan."""
         events = []
         current = {}
-        for root, _dirs, files in os.walk(self.watch_dir):
-            for name in files:
-                full = os.path.join(root, name)
-                rel = os.path.relpath(full, self.watch_dir)
-                try:
-                    current[rel] = sha256_of(full)
-                except OSError:
-                    continue
+        for watch_dir in self.watch_dirs:
+            for root, _dirs, files in os.walk(watch_dir):
+                for name in files:
+                    full = os.path.join(root, name)
+                    if self._ignored(full):
+                        continue
+                    try:
+                        stat = os.stat(full)
+                        info = {"sha256": sha256_of(full),
+                                "size": stat.st_size,
+                                "mtime": int(stat.st_mtime)}
+                    except OSError:
+                        continue
+                    current[full] = info
+                    rel = os.path.relpath(full, watch_dir)
+                    prev = self.last_state.get(full)
+                    if prev is None:
+                        events.append({"action": "added", "file": rel, **info})
+                    elif prev != info:
+                        events.append({"action": "modified", "file": rel, **info})
 
-        for rel, digest in current.items():
-            if rel not in self.last_state:
-                events.append({"action": "added", "file": rel, "sha256": digest})
-            elif self.last_state[rel] != digest:
-                events.append({"action": "modified", "file": rel, "sha256": digest})
-
-        for rel, _digest in self.last_state.items():
-            if rel not in current:
-                events.append({"action": "deleted", "file": rel, "sha256": None})
+        for full in self.last_state:
+            if full not in current:
+                events.append({"action": "deleted", "file": full,
+                               "sha256": None, "size": None, "mtime": None})
 
         self.last_state = current
         return events

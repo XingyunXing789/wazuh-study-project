@@ -1,54 +1,80 @@
-"""Remoted: TCP server that receives events from agents.
+"""Remoted: TCP server that receives encrypted events from agents.
 
 Real code: src/remoted/ — listens on port 1514, decrypts agent traffic
-and forwards events to the analysis engine. Here we keep port 1514 and
-JSON lines instead of the encrypted protocol.
+and forwards events to the analysis engine.
+
+New in v2:
+  - uses mini_wazuh/protocol.py (framed + 'encrypted' messages)
+  - heartbeats refresh agent last_seen (offline detection)
+  - inventory events go to the vulnerability detector
+  - alerts with a "response" trigger the active-response module
 """
 import json
 import socket
 import threading
 
+from .. import protocol
+from .active_response import ActiveResponse
 from .engine import RuleEngine
 from .store import Store
+from .vuln import VulnDetector
+
+FEED_FILE = __import__("os").path.join(
+    __import__("os").path.dirname(__import__("os").path.abspath(__file__)),
+    "..", "ruleset", "vuln_feed.json")
 
 
 class RemotedServer:
     """Accepts agent connections, feeds events to the engine, stores alerts."""
 
-    def __init__(self, host="127.0.0.1", port=1514, store=None, engine=None):
+    def __init__(self, host="127.0.0.1", port=1514, store=None, engine=None,
+                 vuln=None, ar=None):
         self.host = host
         self.port = port
         self.store = store or Store()
         self.engine = engine or RuleEngine()
+        self.vuln = vuln or VulnDetector(FEED_FILE)
+        self.ar = ar or ActiveResponse(self.store.data_dir)
 
     def _handle_client(self, conn, addr):
-        """Read JSON lines from one agent connection until it closes."""
+        """Read framed protocol messages from one agent until it closes."""
         conn.settimeout(300)
         try:
-            buf = b""
             while True:
-                chunk = conn.recv(4096)
-                if not chunk:
-                    break
-                buf += chunk
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
-                    if not line.strip():
-                        continue
-                    self._process_event(json.loads(line.decode("utf-8")))
-        except (socket.timeout, ConnectionError, json.JSONDecodeError) as e:
+                plain = protocol.recv(conn)
+                self._process_event(json.loads(plain.decode("utf-8")))
+        except (socket.timeout, ConnectionError, ValueError,
+                json.JSONDecodeError) as e:
             print(f"[remoted] connection {addr} ended: {e}")
         finally:
             conn.close()
 
+    def _fire(self, alert):
+        """Store, log and (if configured) actively respond to one alert."""
+        self.store.save_alert(alert)
+        print(f"[remoted] ALERT level {alert['rule']['level']}: "
+              f"{alert['rule']['name']} (agent={alert['agent']})")
+        self.ar.execute(alert)
+
     def _process_event(self, event):
         agent = event.get("agent", "unknown")
-        # Agents are auto-registered on their first event (simple enrollment).
+        etype = event.get("type", "log")
+
+        # Every event acts as a heartbeat and auto-enrolls new agents.
         self.store.register_agent(agent)
+
+        if etype == "heartbeat":
+            return  # nothing else to do
+
+        if etype == "inventory":
+            packages = json.loads(event["data"])["packages"]
+            for alert in self.vuln.check(agent, packages):
+                self._fire(alert)
+            return
+
+        # log / integrity events go through the rule engine
         for alert in self.engine.analyze(event):
-            self.store.save_alert(alert)
-            print(f"[remoted] ALERT level {alert['rule']['level']}: "
-                  f"{alert['rule']['name']} (agent={agent})")
+            self._fire(alert)
 
     def start(self):
         """Start listening in a background thread (like the real daemon)."""

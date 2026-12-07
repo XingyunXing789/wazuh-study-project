@@ -1,6 +1,7 @@
 """Unit tests for config loading and alert retention (unittest)."""
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import time
@@ -96,6 +97,69 @@ class TestRetention(unittest.TestCase):
         # timestamps strictly before this second — insert slightly old one
         self.store.save_alert(self._alert(100001, 3, "2000-01-01 00:00:00"))
         self.assertEqual(self.store.purge_alerts(0), 1)
+
+
+class TestDedupAndPagination(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="mw_dedup_")
+
+    @staticmethod
+    def _alert(rule_id=100004, agent="a1", data="x"):
+        return {"timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "rule": {"id": rule_id, "level": 5, "name": "n",
+                         "description": "d"},
+                "agent": agent, "event_type": "log", "data": data}
+
+    def test_repeated_alert_is_folded(self):
+        store = Store(data_dir=self.tmp, dedup_window=60)
+        store.save_alert(self._alert())
+        result = store.save_alert(self._alert())
+        self.assertTrue(result["deduplicated"])
+        self.assertEqual(result["count"], 2)
+        rows = store.list_alerts()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["count"], 2)
+        # stats count events, not rows
+        self.assertEqual(store.stats()["total_alerts"], 2)
+
+    def test_dedup_disabled_when_window_zero(self):
+        store = Store(data_dir=self.tmp, dedup_window=0)
+        store.save_alert(self._alert())
+        store.save_alert(self._alert())
+        self.assertEqual(len(store.list_alerts()), 2)
+
+    def test_different_agent_not_folded(self):
+        store = Store(data_dir=self.tmp)
+        store.save_alert(self._alert(agent="a1"))
+        store.save_alert(self._alert(agent="a2"))
+        self.assertEqual(len(store.list_alerts()), 2)
+
+    def test_pagination(self):
+        store = Store(data_dir=self.tmp, dedup_window=0)
+        for i in range(3):
+            store.save_alert(self._alert(rule_id=200000 + i, data=f"d{i}"))
+        page = store.list_alerts(limit=2, offset=1)
+        self.assertEqual(len(page), 2)
+        self.assertEqual([a["rule"]["id"] for a in page], [200001, 200000])
+
+    def test_migration_from_old_schema(self):
+        db_path = os.path.join(self.tmp, "mini_wazuh.db")
+        db = sqlite3.connect(db_path)
+        db.executescript(
+            "CREATE TABLE alerts (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " timestamp TEXT NOT NULL, rule_id INTEGER, rule_level INTEGER,"
+            " rule_name TEXT, description TEXT, agent TEXT, event_type TEXT,"
+            " data TEXT);")
+        db.execute("INSERT INTO alerts(timestamp, rule_id, rule_level,"
+                   " rule_name, description, agent, event_type, data)"
+                   " VALUES('2026-01-01 00:00:00', 1, 3, 'n', 'd', 'a',"
+                   " 'log', 'x')")
+        db.commit()
+        db.close()
+        store = Store(data_dir=self.tmp)
+        rows = store.list_alerts()
+        self.assertEqual(rows[0]["count"], 1)
+        self.assertEqual(rows[0]["last_seen"], "2026-01-01 00:00:00")
 
 
 class TestTacticAnalytics(unittest.TestCase):

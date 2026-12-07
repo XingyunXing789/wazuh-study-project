@@ -24,6 +24,8 @@ written in pure Python (standard library only by default; an optional
 | **Config files** (agent.conf.json / manager.conf.json, validated) | `mini_wazuh/config.py` | `etc/ossec.conf` |
 | **Alert retention** (purge old alerts) | `store.purge_alerts` + `mw.py purge` | indexer lifecycle policy |
 | Event receiver on port **1514** | `mini_wazuh/manager/remoted.py` | `src/remoted/` |
+| **Alert deduplication** (identical alerts folded within a window, ×N badge) | `store.save_alert` | indexer aggregation |
+| **Alert pagination** (`/alerts?offset=`) | `api/server.py` | API pagination |
 | Rule engine with regex rules, **frequency** rules and **cross-agent correlation** | `mini_wazuh/manager/engine.py` | `src/engine/` (v5) / `analysisd` (v4) |
 | **Rule tester** (dry-run, counters untouched) | `engine.test` + `POST /rules/test` + `mw.py test` | `wazuh-logtest` |
 | **Alert CSV export** | `GET /alerts/export` + `mw.py export` | API alert export |
@@ -69,7 +71,7 @@ python mw.py blocklist                            # see the blocked IP
 
 ```powershell
 python mw.py status      # agents + alert counters
-python mw.py alerts 20   # latest alerts
+python mw.py alerts 20 --offset 20   # latest alerts, paged
 python mw.py rules       # loaded rules (incl. frequency / response / MITRE flags)
 python mw.py reload      # hot-reload the ruleset on the manager
 python mw.py purge 30    # retention: delete alerts older than 30 days
@@ -94,7 +96,7 @@ Two JSON files, designed like `ossec.conf` but beginner-friendly:
 | File | Applies to | Key settings |
 |---|---|---|
 | `mini_wazuh/agent.conf.json` | `run_agent.py` | `name`, `manager_host`, `manager_port`, `interval`, `watch_dirs`, `log_files`, `ignore_patterns`, `key_file` |
-| `mini_wazuh/manager.conf.json` | `run_manager.py` | `host`, `remote_port`, `api_port`, `data_dir`, `retention_days`, `disabled_rules`, `auto_reload` |
+| `mini_wazuh/manager.conf.json` | `run_manager.py` | `host`, `remote_port`, `api_port`, `data_dir`, `retention_days`, `disabled_rules`, `auto_reload`, `dedup_window` |
 
 - Defaults live in `mini_wazuh/config.py`; a config file only overrides what it
   needs (deep merge). **Unknown keys raise a clear error** — typos like
@@ -106,6 +108,10 @@ Two JSON files, designed like `ossec.conf` but beginner-friendly:
   `mw.py rules`, exactly like turning off a rule in the real manager UI.
 - `auto_reload` (manager, default `true`): the manager polls `rules.json` every
   2 seconds and hot-reloads on change — no restart, no manual reload.
+- `dedup_window` (manager, default `60`): identical alerts (same rule, agent,
+  type and data) inside this many seconds are folded into one row with a
+  `count` and refreshed `last_seen`; the dashboard shows a `×N` badge.
+  `0` disables deduplication.
 - **Rules**: `mini_wazuh/ruleset/rules.json` — each rule has `id`, `level`, `name`,
   `applies_to` (`log`/`integrity`), regex `pattern`, optional
   `frequency` (`{"count": N, "seconds": T}`), optional `"correlate": "all_agents"`
@@ -155,7 +161,7 @@ tests/          test_engine.py · test_config.py · test_api.py · smoke_test.py
 ## Ideas for your own improvements
 
 - severity decay: lower a rule's level when the same event repeats benignly
-- alert deduplication (collapse identical alerts within a window)
 - multiple agents over the real network (change `manager_host`)
 - push configuration from manager to agents (real Wazuh has agent.conf remoting)
 - TLS certificates for the API instead of a bearer token
+- alert search by free text (`/alerts?q=...`)

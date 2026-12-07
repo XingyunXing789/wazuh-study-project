@@ -12,7 +12,7 @@ Endpoints:
   GET  /stats                   -> counters
   GET  /analytics               -> chart data
   GET  /agents                  -> agents
-  GET  /alerts?limit=N&level=L&min_level=M&agent=NAME
+  GET  /alerts?limit=N&offset=O&level=L&min_level=M&agent=NAME
   GET  /alerts/export?format=csv&limit=N  -> CSV download (same filters)
   GET  /rules                   -> loaded rules (with enabled flag)
   POST /agents                  -> manual registration
@@ -69,7 +69,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         return self.headers.get("Authorization") == f"Bearer {self.token}"
 
     def _filter_alerts(self, q):
-        alerts = self.store.list_alerts(int(q.get("limit", ["100"])[0]))
+        limit = int(q.get("limit", ["100"])[0])
+        offset = int(q.get("offset", ["0"])[0])
+        alerts = self.store.list_alerts(limit, offset)
         if "level" in q:
             lvl = int(q["level"][0])
             alerts = [a for a in alerts if a["rule"]["level"] == lvl]
@@ -123,11 +125,12 @@ class ApiHandler(BaseHTTPRequestHandler):
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(["timestamp", "rule_id", "level", "rule_name",
-                         "agent", "event_type", "data"])
+                         "agent", "event_type", "count", "last_seen", "data"])
         for a in alerts:
             writer.writerow([a["timestamp"], a["rule"]["id"],
                              a["rule"]["level"], a["rule"]["name"],
-                             a["agent"], a["event_type"], a["data"]])
+                             a["agent"], a["event_type"], a["count"],
+                             a.get("last_seen", a["timestamp"]), a["data"]])
         return buf.getvalue().encode("utf-8")
 
     def do_POST(self):

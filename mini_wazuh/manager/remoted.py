@@ -99,9 +99,11 @@ class RemotedServer:
 
     def _fire(self, alert):
         """Store, log and (if configured) actively respond to one alert."""
-        self.store.save_alert(alert)
+        result = self.store.save_alert(alert)
+        suffix = (f" [duplicate x{result['count']}]"
+                  if result.get("deduplicated") else "")
         print(f"[remoted] ALERT level {alert['rule']['level']}: "
-              f"{alert['rule']['name']} (agent={alert['agent']})")
+              f"{alert['rule']['name']} (agent={alert['agent']}){suffix}")
         self.ar.execute(alert)
 
     def _process_event(self, event):

@@ -51,7 +51,7 @@ def main():
     cfg = resolve_paths(load_config(CONF_FILE, DEFAULT_MANAGER, "manager"),
                         BASE, ("data_dir",))
 
-    store = Store(data_dir=cfg["data_dir"])
+    store = Store(data_dir=cfg["data_dir"], dedup_window=cfg["dedup_window"])
     engine = RuleEngine(disabled=cfg["disabled_rules"])
     ar = ActiveResponse(store.data_dir)
     remoted = RemotedServer(host=cfg["host"], port=cfg["remote_port"],
@@ -71,6 +71,9 @@ def main():
         print("[engine] auto-reload enabled (rules.json polled every 2s)")
     print(f"[vulndb] {len(remoted.vuln.feed)} CVE feed entries loaded")
     print(f"[store ] SQLite database: {store.db_path}")
+    print(f"[store ] alert dedup window: "
+          f"{cfg['dedup_window']}s" if cfg["dedup_window"] else
+          "[store ] alert deduplication: off")
 
     if cfg["retention_days"] > 0:
         removed = store.purge_alerts(cfg["retention_days"])

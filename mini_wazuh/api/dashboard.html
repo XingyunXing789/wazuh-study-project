@@ -192,7 +192,9 @@ async function refresh() {
 
     document.querySelector("#t-alerts tbody").innerHTML = alerts.data.map(a => `
       <tr><td>${a.timestamp}</td><td>${badgeLevel(a.rule.level)}</td>
-      <td>${a.rule.id} ${a.rule.name}</td><td>${a.agent}</td>
+      <td>${a.rule.id} ${a.rule.name}${a.count > 1
+        ? ` <span class="badge b-mid">×${a.count}</span>` : ""}</td>
+      <td>${a.agent}</td>
       <td class="data">${String(a.data).slice(0, 120)}</td></tr>`).join("")
       || `<tr><td colspan="5" class="data">no alerts yet</td></tr>`;
 

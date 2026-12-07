@@ -16,11 +16,12 @@ ONLINE_WINDOW = 30  # seconds: agent counts as "active" if seen within this
 
 
 class Store:
-    def __init__(self, data_dir=DATA_DIR):
+    def __init__(self, data_dir=DATA_DIR, dedup_window=60):
         self.data_dir = os.path.abspath(data_dir)
         os.makedirs(self.data_dir, exist_ok=True)
         self.db_path = os.path.join(self.data_dir, "mini_wazuh.db")
         self.lock = threading.Lock()
+        self.dedup_window = max(0, int(dedup_window))
         self._init_db()
 
     def _connect(self):
@@ -45,9 +46,19 @@ class Store:
                     description TEXT,
                     agent       TEXT,
                     event_type  TEXT,
-                    data        TEXT
+                    data        TEXT,
+                    count       INTEGER DEFAULT 1,
+                    last_seen   TEXT
                 );
             """)
+            # Migration for databases created before deduplication existed.
+            cols = {row[1] for row in db.execute("PRAGMA table_info(alerts)")}
+            if "count" not in cols:
+                db.execute("ALTER TABLE alerts ADD COLUMN count INTEGER DEFAULT 1")
+            if "last_seen" not in cols:
+                db.execute("ALTER TABLE alerts ADD COLUMN last_seen TEXT")
+                db.execute("UPDATE alerts SET last_seen = timestamp"
+                           " WHERE last_seen IS NULL")
 
     # ---------- agents (like wazuh-db) ----------
     @staticmethod
@@ -92,33 +103,63 @@ class Store:
 
     # ---------- alerts (like alerts.json / the indexer) ----------
     def save_alert(self, alert):
+        """Persist one alert, collapsing identical repeats within a window.
+
+        Real Wazuh emits one alert per event and the dashboard/indexer groups
+        them. We keep that grouping directly in SQLite: the same
+        (rule, agent, event_type, data) seen again within `dedup_window`
+        seconds increments `count` and refreshes `last_seen` instead of
+        inserting a new row. dedup_window=0 disables deduplication.
+
+        Returns {"deduplicated": bool, "count": int}.
+        """
+        ts = alert["timestamp"]
+        rule = alert["rule"]
         with self.lock, self._connect() as db:
+            if self.dedup_window > 0:
+                cutoff = time.strftime(
+                    "%Y-%m-%d %H:%M:%S",
+                    time.localtime(time.time() - self.dedup_window))
+                row = db.execute(
+                    "SELECT id, count FROM alerts WHERE rule_id=? AND agent=?"
+                    " AND event_type=? AND data=? AND last_seen >= ?"
+                    " ORDER BY id DESC LIMIT 1",
+                    (rule["id"], alert["agent"], alert["event_type"],
+                     alert["data"], cutoff)).fetchone()
+                if row:
+                    db.execute("UPDATE alerts SET count=count+1, last_seen=?"
+                               " WHERE id=?", (ts, row[0]))
+                    return {"deduplicated": True, "count": row[1] + 1}
             db.execute(
                 "INSERT INTO alerts(timestamp, rule_id, rule_level, rule_name,"
-                " description, agent, event_type, data)"
-                " VALUES(?,?,?,?,?,?,?,?)",
-                (alert["timestamp"], alert["rule"]["id"], alert["rule"]["level"],
-                 alert["rule"]["name"], alert["rule"]["description"],
-                 alert["agent"], alert["event_type"], alert["data"]))
+                " description, agent, event_type, data, count, last_seen)"
+                " VALUES(?,?,?,?,?,?,?,?,1,?)",
+                (ts, rule["id"], rule["level"], rule["name"],
+                 rule["description"], alert["agent"], alert["event_type"],
+                 alert["data"], ts))
+        return {"deduplicated": False, "count": 1}
 
-    def list_alerts(self, limit=100):
+    def list_alerts(self, limit=100, offset=0):
         with self.lock, self._connect() as db:
             rows = db.execute(
                 "SELECT timestamp, rule_id, rule_level, rule_name, description,"
-                " agent, event_type, data FROM alerts ORDER BY id DESC LIMIT ?",
-                (limit,)).fetchall()
+                " agent, event_type, data, count, last_seen"
+                " FROM alerts ORDER BY id DESC LIMIT ? OFFSET ?",
+                (limit, offset)).fetchall()
         return [{
             "timestamp": r[0],
             "rule": {"id": r[1], "level": r[2], "name": r[3], "description": r[4]},
             "agent": r[5], "event_type": r[6], "data": r[7],
+            "count": r[8] or 1, "last_seen": r[9] or r[0],
         } for r in rows]
 
     # ---------- stats (for the dashboard / CLI) ----------
     def stats(self):
         with self.lock, self._connect() as db:
-            total_alerts = db.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
+            total_alerts = db.execute(
+                "SELECT COALESCE(SUM(count), 0) FROM alerts").fetchone()[0]
             by_level = dict(db.execute(
-                "SELECT rule_level, COUNT(*) FROM alerts GROUP BY rule_level"
+                "SELECT rule_level, SUM(count) FROM alerts GROUP BY rule_level"
             ).fetchall())
             total_agents = db.execute("SELECT COUNT(*) FROM agents").fetchone()[0]
             active_agents = db.execute(
@@ -144,17 +185,17 @@ class Store:
         """
         with self.lock, self._connect() as db:
             rows = dict(db.execute(
-                "SELECT substr(timestamp, 1, 16), COUNT(*) FROM alerts"
+                "SELECT substr(timestamp, 1, 16), SUM(count) FROM alerts"
                 " GROUP BY 1").fetchall())
             top_rules = db.execute(
-                "SELECT rule_id, rule_name, COUNT(*) AS c FROM alerts"
+                "SELECT rule_id, rule_name, SUM(count) AS c FROM alerts"
                 " GROUP BY rule_id, rule_name ORDER BY c DESC LIMIT 5"
             ).fetchall()
             by_level = dict(db.execute(
-                "SELECT rule_level, COUNT(*) FROM alerts GROUP BY rule_level"
+                "SELECT rule_level, SUM(count) FROM alerts GROUP BY rule_level"
             ).fetchall())
             per_rule = dict(db.execute(
-                "SELECT rule_id, COUNT(*) FROM alerts GROUP BY rule_id"
+                "SELECT rule_id, SUM(count) FROM alerts GROUP BY rule_id"
             ).fetchall())
         now = time.time()
         per_minute = []

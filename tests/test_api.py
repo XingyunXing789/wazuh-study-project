@@ -83,6 +83,21 @@ class ApiTest(unittest.TestCase):
         _s, _c, body = self.call("/alerts?agent=filter-agent&level=10")
         self.assertEqual(len(json.loads(body)["data"]), 1)
 
+    def test_alert_pagination_and_count_field(self):
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        for i in range(3):
+            self.store.save_alert({
+                "timestamp": now,
+                "rule": {"id": 800000 + i, "level": 4,
+                         "name": "p", "description": "d"},
+                "agent": "page-agent", "event_type": "log",
+                "data": f"page-{i}"})
+        _s, _c, body = self.call("/alerts?agent=page-agent&limit=2&offset=1")
+        data = json.loads(body)["data"]
+        self.assertEqual(len(data), 2)
+        self.assertIn("count", data[0])
+        self.assertEqual(data[0]["count"], 1)
+
     def test_csv_export(self):
         _status, ctype, body = self.call("/alerts/export")
         self.assertIn("text/csv", ctype)

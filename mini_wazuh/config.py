@@ -36,6 +36,7 @@ DEFAULT_MANAGER = {
     "retention_days": 0,          # 0 = keep alerts forever
     "disabled_rules": [],         # rule ids that are loaded but never fire
     "auto_reload": True,          # watch rules.json and reload on change
+    "dedup_window": 60,           # fold identical alerts within N seconds (0=off)
 }
 
 

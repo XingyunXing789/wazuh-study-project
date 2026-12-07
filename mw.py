@@ -4,7 +4,7 @@ Real equivalent: manage_agents / wazuh-control CLI tools.
 
 Usage:
   python mw.py status            agents + alert counters
-  python mw.py alerts [N]        show the latest N alerts (default 10)
+  python mw.py alerts [N]        show the latest N alerts (--offset O pages back)
   python mw.py agents            list registered agents
   python mw.py rules             list loaded detection rules
   python mw.py reload            reload the ruleset on the manager
@@ -53,11 +53,12 @@ def cmd_status(_):
 
 
 def cmd_alerts(args):
-    alerts = get(f"/alerts?limit={args.n}")["data"]
+    alerts = get(f"/alerts?limit={args.n}&offset={args.offset}")["data"]
     for a in alerts:
+        dup = f" x{a['count']}" if a.get("count", 1) > 1 else ""
         print(f"{a['timestamp']}  L{a['rule']['level']:<2} "
               f"[{a['rule']['id']}] {a['rule']['name']:<22} "
-              f"({a['agent']}) {str(a['data'])[:70]}")
+              f"({a['agent']}){dup} {str(a['data'])[:70]}")
     if not alerts:
         print("no alerts yet — trigger one: "
               "echo 'Failed password' >> mini_wazuh/watched/sample.log")
@@ -148,6 +149,7 @@ def main():
     sub.add_parser("status")
     p_alerts = sub.add_parser("alerts")
     p_alerts.add_argument("n", nargs="?", type=int, default=10)
+    p_alerts.add_argument("--offset", type=int, default=0)
     sub.add_parser("agents")
     sub.add_parser("rules")
     sub.add_parser("reload")

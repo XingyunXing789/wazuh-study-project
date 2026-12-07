@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mini-Wazuh Dashboard</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --ink: #e6edf3; --muted: #8b949e;
+    --accent: #3fb950; --warn: #d29922; --bad: #f85149; --info: #58a6ff;
+    --rule: #30363d;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--ink);
+    font-family: Consolas, 'Segoe UI', monospace; padding: 1.5rem;
+  }
+  h1 { font-size: 1.3rem; margin-bottom: 0.2rem; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); font-size: 0.75rem; margin-bottom: 1.2rem; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+         background: var(--bad); margin-right: 6px; }
+  .dot.ok { background: var(--accent); }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.8rem; margin-bottom: 1.2rem; }
+  .card { background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; padding: 0.9rem 1rem; }
+  .card .num { font-size: 1.6rem; font-weight: 700; }
+  .card .lbl { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+  .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 0.8rem; }
+  section { background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; padding: 0.9rem 1rem; margin-bottom: 0.8rem; }
+  section h2 { font-size: 0.8rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 0.6rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.75rem; }
+  th, td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--muted); font-weight: 400; }
+  td.wrap, td.data { max-width: 380px; overflow-wrap: anywhere; color: var(--muted); }
+  .badge { padding: 0.1rem 0.45rem; border-radius: 999px; font-size: 0.7rem; font-weight: 700; }
+  .b-ok  { color: var(--accent); border: 1px solid var(--accent); }
+  .b-off { color: var(--muted); border: 1px solid var(--muted); }
+  .b-low { color: var(--info); border: 1px solid var(--info); }
+  .b-mid { color: var(--warn); border: 1px solid var(--warn); }
+  .b-high{ color: var(--bad); border: 1px solid var(--bad); }
+  @media (max-width: 800px) { .stats { grid-template-columns: repeat(2, 1fr); } .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+  <h1>Mini-<span>Wazuh</span> Dashboard</h1>
+  <div class="sub"><span class="dot" id="livedot"></span>auto-refresh every 3s · API http://127.0.0.1:55000</div>
+
+  <div class="stats">
+    <div class="card"><div class="num" id="s-agents">-</div><div class="lbl">Agents active</div></div>
+    <div class="card"><div class="num" id="s-alerts">-</div><div class="lbl">Total alerts</div></div>
+    <div class="card"><div class="num" id="s-high">-</div><div class="lbl">High severity (≥10)</div></div>
+    <div class="card"><div class="num" id="s-rules">-</div><div class="lbl">Rules loaded</div></div>
+  </div>
+
+  <div class="grid">
+    <section>
+      <h2>Latest alerts</h2>
+      <table id="t-alerts">
+        <thead><tr><th>Time</th><th>Level</th><th>Rule</th><th>Agent</th><th>Data</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+    <section>
+      <h2>Agents</h2>
+      <table id="t-agents">
+        <thead><tr><th>#</th><th>Name</th><th>OS</th><th>Status</th><th>Last seen</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+  </div>
+  <section>
+    <h2>Detection rules</h2>
+    <table id="t-rules">
+      <thead><tr><th>ID</th><th>Level</th><th>Name</th><th>Description</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+<script>
+const API = "http://127.0.0.1:55000";
+function badgeLevel(lvl) {
+  const cls = lvl >= 10 ? "b-high" : lvl >= 7 ? "b-mid" : "b-low";
+  return `<span class="badge ${cls}">${lvl}</span>`;
+}
+async function getJSON(path) {
+  const r = await fetch(API + path);
+  if (!r.ok) throw new Error(path + " -> " + r.status);
+  return r.json();
+}
+async function refresh() {
+  try {
+    const [stats, alerts, agents, rules] = await Promise.all([
+      getJSON("/stats"), getJSON("/alerts?limit=30"),
+      getJSON("/agents"), getJSON("/rules"),
+    ]);
+    document.getElementById("livedot").classList.add("ok");
+    document.getElementById("s-agents").textContent =
+      `${stats.active_agents}/${stats.total_agents}`;
+    document.getElementById("s-alerts").textContent = stats.total_alerts;
+    document.getElementById("s-high").textContent = stats.high_severity;
+    document.getElementById("s-rules").textContent = rules.data.length;
+
+    document.querySelector("#t-alerts tbody").innerHTML = alerts.data.map(a => `
+      <tr><td>${a.timestamp}</td><td>${badgeLevel(a.rule.level)}</td>
+      <td>${a.rule.id} ${a.rule.name}</td><td>${a.agent}</td>
+      <td class="data">${String(a.data).slice(0, 120)}</td></tr>`).join("")
+      || `<tr><td colspan="5" class="data">no alerts yet</td></tr>`;
+
+    document.querySelector("#t-agents tbody").innerHTML = agents.data.map(a => `
+      <tr><td>${a.id}</td><td>${a.name}</td><td class="wrap">${a.os || "-"}</td>
+      <td><span class="badge ${a.status === "active" ? "b-ok" : "b-off"}">${a.status}</span></td>
+      <td>${a.last_seen || "-"}</td></tr>`).join("")
+      || `<tr><td colspan="5" class="data">no agents registered</td></tr>`;
+
+    document.querySelector("#t-rules tbody").innerHTML = rules.data.map(r => `
+      <tr><td>${r.id}</td><td>${badgeLevel(r.level)}</td>
+      <td>${r.name}${r.response ? ` <span class="badge b-high">${r.response}</span>` : ""}</td>
+      <td class="wrap">${r.description}</td></tr>`).join("");
+  } catch (e) {
+    document.getElementById("livedot").classList.remove("ok");
+    console.error("dashboard refresh failed:", e);
+  }
+}
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

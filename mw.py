@@ -1,0 +1,99 @@
+"""mw.py — command-line client for your Mini-Wazuh manager.
+
+Real equivalent: manage_agents / wazuh-control CLI tools.
+
+Usage:
+  python mw.py status            agents + alert counters
+  python mw.py alerts [N]        show the latest N alerts (default 10)
+  python mw.py agents            list registered agents
+  python mw.py rules             list loaded detection rules
+  python mw.py reload            reload the ruleset on the manager
+  python mw.py blocklist         show IPs blocked by active response
+"""
+import argparse
+import json
+import os
+import sys
+import urllib.request
+
+API = "http://127.0.0.1:55000"
+BLOCKLIST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "mini_wazuh", "data", "blocklist.txt")
+
+
+def get(path):
+    with urllib.request.urlopen(API + path, timeout=10) as r:
+        return json.load(r)
+
+
+def cmd_status(_):
+    stats = get("/stats")
+    print(f"agents    : {stats['active_agents']} active / {stats['total_agents']} total")
+    print(f"alerts    : {stats['total_alerts']} total "
+          f"(high severity >=10: {stats['high_severity']})")
+    for level, count in sorted(stats["alerts_by_level"].items(),
+                               key=lambda kv: -int(kv[0])):
+        print(f"  level {level:>2}: {count} alerts")
+
+
+def cmd_alerts(args):
+    alerts = get(f"/alerts?limit={args.n}")["data"]
+    for a in alerts:
+        print(f"{a['timestamp']}  L{a['rule']['level']:<2} "
+              f"[{a['rule']['id']}] {a['rule']['name']:<22} "
+              f"({a['agent']}) {str(a['data'])[:70]}")
+    if not alerts:
+        print("no alerts yet — trigger one: "
+              "echo 'Failed password' >> mini_wazuh/watched/sample.log")
+
+
+def cmd_agents(_):
+    for a in get("/agents")["data"]:
+        print(f"[{a['id']:>3}] {a['name']:<18} {a['status']:<8} "
+              f"{a['ip']:<12} {a['os']}  last seen: {a['last_seen'] or 'never'}")
+
+
+def cmd_rules(_):
+    for r in get("/rules")["data"]:
+        extra = []
+        if r.get("frequency"):
+            extra.append(f"frequency {r['frequency']['count']}/{r['frequency']['seconds']}s")
+        if r.get("response"):
+            extra.append(f"response={r['response']}")
+        suffix = f"  ({', '.join(extra)})" if extra else ""
+        print(f"[{r['id']}] L{r['level']:<2} {r['name']:<22} {r['description']}{suffix}")
+
+
+def cmd_reload(_):
+    req = urllib.request.Request(API + "/rules/reload", data=b"{}",
+                                 method="POST")
+    with urllib.request.urlopen(req, timeout=10) as r:
+        print(json.load(r)["data"])
+
+
+def cmd_blocklist(_):
+    if os.path.exists(BLOCKLIST):
+        with open(BLOCKLIST, "r", encoding="utf-8") as f:
+            print(f.read().rstrip() or "(empty)")
+    else:
+        print("(empty — no active response has fired yet)")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Mini-Wazuh CLI")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status")
+    p_alerts = sub.add_parser("alerts")
+    p_alerts.add_argument("n", nargs="?", type=int, default=10)
+    sub.add_parser("agents")
+    sub.add_parser("rules")
+    sub.add_parser("reload")
+    sub.add_parser("blocklist")
+    args = parser.parse_args()
+    {"status": cmd_status, "alerts": cmd_alerts, "agents": cmd_agents,
+     "rules": cmd_rules, "reload": cmd_reload,
+     "blocklist": cmd_blocklist}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

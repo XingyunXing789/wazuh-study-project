@@ -45,6 +45,16 @@ class TestEngine(unittest.TestCase):
         alerts = self.engine.analyze(log_event("Failed password", agent="agent-2"))
         self.assertFalse(any(a["rule"]["id"] == 100005 for a in alerts))
 
+    def test_error_burst_needs_three_within_window(self):
+        # rule 100007: 3 'error' lines within 30s
+        for _ in range(2):
+            alerts = self.engine.analyze(log_event("error: connection reset"))
+            self.assertFalse(any(a["rule"]["id"] == 100007 for a in alerts))
+        alerts = self.engine.analyze(log_event("error: connection reset"))
+        self.assertEqual(len(alerts), 2)   # 100006 (single) + 100007 (burst)
+        burst = [a for a in alerts if a["rule"]["id"] == 100007]
+        self.assertEqual(burst[0]["rule"]["level"], 8)
+
     def test_reload_resets_counters(self):
         self.engine.analyze(log_event("Failed password"))
         self.engine.analyze(log_event("Failed password"))

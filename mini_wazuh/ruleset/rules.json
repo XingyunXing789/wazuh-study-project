@@ -48,5 +48,14 @@
     "applies_to": "log",
     "pattern": "(?i)\\berror\\b",
     "description": "Log line contains the word 'error'"
+  },
+  {
+    "id": 100007,
+    "level": 8,
+    "name": "error_burst",
+    "applies_to": "log",
+    "pattern": "(?i)\\berror\\b",
+    "frequency": { "count": 3, "seconds": 30 },
+    "description": "Repeated errors within 30 seconds — recurring system failure (burst detection)"
   }
 ]

@@ -1,0 +1,69 @@
+"""Unit tests for the rule engine (run: python -m unittest tests.test_engine)."""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from mini_wazuh.manager.engine import RuleEngine
+from mini_wazuh.protocol import encode, decode
+
+
+def log_event(text, agent="test-agent"):
+    return {"type": "log", "agent": agent, "data": text}
+
+
+class TestEngine(unittest.TestCase):
+    def setUp(self):
+        self.engine = RuleEngine()   # fresh counters for every test
+
+    def test_single_auth_failure(self):
+        alerts = self.engine.analyze(log_event("Failed password for admin"))
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["rule"]["id"], 100004)
+
+    def test_brute_force_needs_frequency(self):
+        # rule 100005: 3 matches within 60s
+        alerts = self.engine.analyze(log_event("Failed password for admin"))
+        self.assertFalse(any(a["rule"]["id"] == 100005 for a in alerts))
+        self.engine.analyze(log_event("Failed password for admin"))
+        alerts = self.engine.analyze(log_event("Failed password for admin"))
+        bf = [a for a in alerts if a["rule"]["id"] == 100005]
+        self.assertEqual(len(bf), 1)
+        self.assertEqual(bf[0]["rule"]["response"], "block_ip")
+
+    def test_no_false_positive(self):
+        self.assertEqual(self.engine.analyze(log_event("service started ok")), [])
+
+    def test_generic_error_word(self):
+        alerts = self.engine.analyze(log_event("error: disk full"))
+        self.assertTrue(any(a["rule"]["id"] == 100006 for a in alerts))
+
+    def test_frequency_per_agent_isolated(self):
+        self.engine.analyze(log_event("Failed password", agent="agent-1"))
+        self.engine.analyze(log_event("Failed password", agent="agent-1"))
+        alerts = self.engine.analyze(log_event("Failed password", agent="agent-2"))
+        self.assertFalse(any(a["rule"]["id"] == 100005 for a in alerts))
+
+    def test_reload_resets_counters(self):
+        self.engine.analyze(log_event("Failed password"))
+        self.engine.analyze(log_event("Failed password"))
+        self.engine.load_rules()
+        alerts = self.engine.analyze(log_event("Failed password"))
+        self.assertFalse(any(a["rule"]["id"] == 100005 for a in alerts))
+
+
+class TestProtocol(unittest.TestCase):
+    def test_round_trip(self):
+        for plain in [b"hello", os.urandom(1), os.urandom(5000)]:
+            self.assertEqual(decode(encode(plain)), plain)
+
+    def test_tamper_detected(self):
+        blob = bytearray(encode(b"secret message"))
+        blob[30] ^= 0xFF          # flip one ciphertext bit
+        with self.assertRaises(ValueError):
+            decode(bytes(blob))
+
+
+if __name__ == "__main__":
+    unittest.main()

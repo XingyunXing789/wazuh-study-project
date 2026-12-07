@@ -98,6 +98,25 @@ class ApiTest(unittest.TestCase):
         self.assertIn("count", data[0])
         self.assertEqual(data[0]["count"], 1)
 
+    def test_text_search_and_ack(self):
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.store.save_alert({
+            "timestamp": now,
+            "rule": {"id": 700001, "level": 6, "name": "needle",
+                     "description": "d"},
+            "agent": "search-agent", "event_type": "log",
+            "data": "unique-needle-123"})
+        _s, _c, body = self.call("/alerts?q=unique-needle-123")
+        data = json.loads(body)["data"]
+        self.assertEqual(len(data), 1)
+        alert_id = data[0]["id"]
+
+        _s, _c, body = self.call("/alerts/ack", "POST", {"ids": [alert_id]})
+        self.assertIn("acknowledged", json.loads(body)["data"])
+
+        _s, _c, body = self.call("/alerts?q=unique-needle-123&ack=1")
+        self.assertEqual(len(json.loads(body)["data"]), 1)
+
     def test_csv_export(self):
         _status, ctype, body = self.call("/alerts/export")
         self.assertIn("text/csv", ctype)

@@ -12,12 +12,13 @@ Endpoints:
   GET  /stats                   -> counters
   GET  /analytics               -> chart data
   GET  /agents                  -> agents
-  GET  /alerts?limit=N&offset=O&level=L&min_level=M&agent=NAME
+  GET  /alerts?limit=N&offset=O&level=L&min_level=M&agent=NAME&q=TEXT&ack=0|1
   GET  /alerts/export?format=csv&limit=N  -> CSV download (same filters)
   GET  /rules                   -> loaded rules (with enabled flag)
   POST /agents                  -> manual registration
   POST /rules/reload            -> reload ruleset
   POST /alerts/purge {"days"}   -> retention cleanup
+  POST /alerts/ack {"ids": []}  -> mark alerts acknowledged
   POST /rules/test {"text": ...}-> dry-run rule tester (counters untouched)
 """
 import csv
@@ -71,7 +72,10 @@ class ApiHandler(BaseHTTPRequestHandler):
     def _filter_alerts(self, q):
         limit = int(q.get("limit", ["100"])[0])
         offset = int(q.get("offset", ["0"])[0])
-        alerts = self.store.list_alerts(limit, offset)
+        query = q.get("q", [None])[0]
+        ack = q.get("ack", [None])[0]
+        ack_flag = None if ack is None else ack == "1"
+        alerts = self.store.list_alerts(limit, offset, query=query, ack=ack_flag)
         if "level" in q:
             lvl = int(q["level"][0])
             alerts = [a for a in alerts if a["rule"]["level"] == lvl]
@@ -125,12 +129,14 @@ class ApiHandler(BaseHTTPRequestHandler):
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(["timestamp", "rule_id", "level", "rule_name",
-                         "agent", "event_type", "count", "last_seen", "data"])
+                         "agent", "event_type", "count", "last_seen",
+                         "acked", "data"])
         for a in alerts:
             writer.writerow([a["timestamp"], a["rule"]["id"],
                              a["rule"]["level"], a["rule"]["name"],
                              a["agent"], a["event_type"], a["count"],
-                             a.get("last_seen", a["timestamp"]), a["data"]])
+                             a.get("last_seen", a["timestamp"]),
+                             1 if a.get("ack") else 0, a["data"]])
         return buf.getvalue().encode("utf-8")
 
     def do_POST(self):
@@ -150,6 +156,10 @@ class ApiHandler(BaseHTTPRequestHandler):
             days = int(body.get("days", 30))
             removed = self.store.purge_alerts(days)
             self._send(200, {"data": f"{removed} alerts older than {days}d purged"})
+        elif self.path == "/alerts/ack":
+            ids = body.get("ids", [])
+            updated = self.store.ack_alerts(ids)
+            self._send(200, {"data": f"{updated} alerts acknowledged"})
         elif self.path == "/rules/test":
             text = body.get("text", "")
             event_type = body.get("type", "log")

@@ -48,7 +48,8 @@ class Store:
                     event_type  TEXT,
                     data        TEXT,
                     count       INTEGER DEFAULT 1,
-                    last_seen   TEXT
+                    last_seen   TEXT,
+                    ack         INTEGER DEFAULT 0
                 );
             """)
             # Migration for databases created before deduplication existed.
@@ -59,6 +60,8 @@ class Store:
                 db.execute("ALTER TABLE alerts ADD COLUMN last_seen TEXT")
                 db.execute("UPDATE alerts SET last_seen = timestamp"
                            " WHERE last_seen IS NULL")
+            if "ack" not in cols:
+                db.execute("ALTER TABLE alerts ADD COLUMN ack INTEGER DEFAULT 0")
 
     # ---------- agents (like wazuh-db) ----------
     @staticmethod
@@ -139,19 +142,46 @@ class Store:
                  alert["data"], ts))
         return {"deduplicated": False, "count": 1}
 
-    def list_alerts(self, limit=100, offset=0):
+    def list_alerts(self, limit=100, offset=0, query=None, ack=None):
+        """Paged alert listing with optional free-text search and ack filter.
+
+        query: case-insensitive substring across rule name, agent and data.
+        ack:   None = all; True = only acknowledged; False = only unacknowledged.
+        """
+        where, params = [], []
+        if query:
+            where.append("(rule_name LIKE ? OR agent LIKE ? OR data LIKE ?)")
+            params.extend([f"%{query}%"] * 3)
+        if ack is not None:
+            where.append("ack = ?")
+            params.append(1 if ack else 0)
+        sql = ("SELECT id, timestamp, rule_id, rule_level, rule_name,"
+               " description, agent, event_type, data, count, last_seen, ack"
+               " FROM alerts")
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY id DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
         with self.lock, self._connect() as db:
-            rows = db.execute(
-                "SELECT timestamp, rule_id, rule_level, rule_name, description,"
-                " agent, event_type, data, count, last_seen"
-                " FROM alerts ORDER BY id DESC LIMIT ? OFFSET ?",
-                (limit, offset)).fetchall()
+            rows = db.execute(sql, params).fetchall()
         return [{
-            "timestamp": r[0],
-            "rule": {"id": r[1], "level": r[2], "name": r[3], "description": r[4]},
-            "agent": r[5], "event_type": r[6], "data": r[7],
-            "count": r[8] or 1, "last_seen": r[9] or r[0],
+            "id": r[0], "timestamp": r[1],
+            "rule": {"id": r[2], "level": r[3], "name": r[4], "description": r[5]},
+            "agent": r[6], "event_type": r[7], "data": r[8],
+            "count": r[9] or 1, "last_seen": r[10] or r[1],
+            "ack": bool(r[11]),
         } for r in rows]
+
+    def ack_alerts(self, alert_ids):
+        """Mark alerts as acknowledged (analyst triage). Returns rows updated."""
+        ids = [int(i) for i in alert_ids]
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        with self.lock, self._connect() as db:
+            cur = db.execute(
+                f"UPDATE alerts SET ack=1 WHERE id IN ({placeholders})", ids)
+            return cur.rowcount
 
     # ---------- stats (for the dashboard / CLI) ----------
     def stats(self):
@@ -165,8 +195,12 @@ class Store:
             active_agents = db.execute(
                 "SELECT COUNT(*) FROM agents WHERE last_seen >= ?",
                 (time.time() - ONLINE_WINDOW,)).fetchone()[0]
+            unacked = db.execute(
+                "SELECT COALESCE(SUM(count), 0) FROM alerts WHERE ack=0"
+            ).fetchone()[0]
         return {
             "total_alerts": total_alerts,
+            "unacked": unacked,
             "alerts_by_level": by_level,
             "total_agents": total_agents,
             "active_agents": active_agents,

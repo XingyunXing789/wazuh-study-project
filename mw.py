@@ -5,6 +5,8 @@ Real equivalent: manage_agents / wazuh-control CLI tools.
 Usage:
   python mw.py status            agents + alert counters
   python mw.py alerts [N]        show the latest N alerts (--offset O pages back)
+  python mw.py alerts -q "text"  search alerts by rule, agent or data
+  python mw.py ack ID [ID ...]   mark alerts as acknowledged
   python mw.py agents            list registered agents
   python mw.py rules             list loaded detection rules
   python mw.py reload            reload the ruleset on the manager
@@ -17,6 +19,7 @@ import argparse
 import json
 import os
 import sys
+import urllib.parse
 import urllib.request
 
 API = "http://127.0.0.1:55000"
@@ -42,6 +45,14 @@ def get(path):
         return json.load(r)
 
 
+def post(path, payload):
+    req = urllib.request.Request(
+        API + path, data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={**_auth_headers(), "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+
 def cmd_status(_):
     stats = get("/stats")
     print(f"agents    : {stats['active_agents']} active / {stats['total_agents']} total")
@@ -53,12 +64,14 @@ def cmd_status(_):
 
 
 def cmd_alerts(args):
-    alerts = get(f"/alerts?limit={args.n}&offset={args.offset}")["data"]
+    query = (f"&q={urllib.parse.quote(args.query)}" if args.query else "")
+    alerts = get(f"/alerts?limit={args.n}&offset={args.offset}{query}")["data"]
     for a in alerts:
         dup = f" x{a['count']}" if a.get("count", 1) > 1 else ""
+        ack = " [ack]" if a.get("ack") else ""
         print(f"{a['timestamp']}  L{a['rule']['level']:<2} "
               f"[{a['rule']['id']}] {a['rule']['name']:<22} "
-              f"({a['agent']}){dup} {str(a['data'])[:70]}")
+              f"({a['agent']}){dup}{ack} {str(a['data'])[:70]}")
     if not alerts:
         print("no alerts yet — trigger one: "
               "echo 'Failed password' >> mini_wazuh/watched/sample.log")
@@ -135,6 +148,11 @@ def cmd_export(args):
     print(f"exported {rows} alerts -> {target}")
 
 
+def cmd_ack(args):
+    """Mark alerts as acknowledged (triage)."""
+    print(post("/alerts/ack", {"ids": args.ids})["data"])
+
+
 def cmd_blocklist(_):
     if os.path.exists(BLOCKLIST):
         with open(BLOCKLIST, "r", encoding="utf-8") as f:
@@ -150,6 +168,8 @@ def main():
     p_alerts = sub.add_parser("alerts")
     p_alerts.add_argument("n", nargs="?", type=int, default=10)
     p_alerts.add_argument("--offset", type=int, default=0)
+    p_alerts.add_argument("--query", "-q", default=None,
+                          help="search rule name, agent or data")
     sub.add_parser("agents")
     sub.add_parser("rules")
     sub.add_parser("reload")
@@ -159,11 +179,13 @@ def main():
     p_test.add_argument("text", nargs="+")
     p_export = sub.add_parser("export")
     p_export.add_argument("file", nargs="?", default=None)
+    p_ack = sub.add_parser("ack")
+    p_ack.add_argument("ids", nargs="+", type=int)
     sub.add_parser("blocklist")
     args = parser.parse_args()
     {"status": cmd_status, "alerts": cmd_alerts, "agents": cmd_agents,
      "rules": cmd_rules, "reload": cmd_reload, "purge": cmd_purge,
-     "test": cmd_test, "export": cmd_export,
+     "test": cmd_test, "export": cmd_export, "ack": cmd_ack,
      "blocklist": cmd_blocklist}[args.cmd](args)
 
 

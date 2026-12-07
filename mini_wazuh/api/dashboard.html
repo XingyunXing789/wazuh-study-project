@@ -39,6 +39,11 @@
   .b-mid { color: var(--warn); border: 1px solid var(--warn); }
   .b-high{ color: var(--bad); border: 1px solid var(--bad); }
   .muted { color: var(--muted); font-size: 0.75rem; padding: 0.4rem 0; }
+  .search { width: 100%; margin-bottom: 0.6rem; padding: 0.4rem 0.6rem;
+            background: var(--bg); color: var(--ink); font: inherit;
+            font-size: 0.75rem; border: 1px solid var(--rule);
+            border-radius: 6px; }
+  .search:focus { outline: 1px solid var(--info); }
   .bar-row { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.4rem; }
   .bar-lbl { width: 2.2rem; font-size: 0.72rem; color: var(--muted); }
   .bar-track { flex: 1; background: var(--bg); border-radius: 4px; height: 10px; overflow: hidden; }
@@ -81,6 +86,8 @@
   <div class="grid">
     <section>
       <h2>Latest alerts</h2>
+      <input id="search" class="search" autocomplete="off"
+             placeholder="search rule / agent / data…">
       <table id="t-alerts">
         <thead><tr><th>Time</th><th>Level</th><th>Rule</th><th>Agent</th><th>Data</th></tr></thead>
         <tbody></tbody>
@@ -172,8 +179,11 @@ function renderTacticBars(el, byTactic) {
 
 async function refresh() {
   try {
+    const search = (document.getElementById("search").value || "").trim();
+    const alertUrl = "/alerts?limit=30" +
+      (search ? "&q=" + encodeURIComponent(search) : "");
     const [stats, alerts, agents, rules, ana] = await Promise.all([
-      getJSON("/stats"), getJSON("/alerts?limit=30"),
+      getJSON("/stats"), getJSON(alertUrl),
       getJSON("/agents"), getJSON("/rules"), getJSON("/analytics"),
     ]);
     document.getElementById("livedot").classList.add("ok");
@@ -193,7 +203,8 @@ async function refresh() {
     document.querySelector("#t-alerts tbody").innerHTML = alerts.data.map(a => `
       <tr><td>${a.timestamp}</td><td>${badgeLevel(a.rule.level)}</td>
       <td>${a.rule.id} ${a.rule.name}${a.count > 1
-        ? ` <span class="badge b-mid">×${a.count}</span>` : ""}</td>
+        ? ` <span class="badge b-mid">×${a.count}</span>` : ""}${a.ack
+        ? ` <span class="badge b-off">ack</span>` : ""}</td>
       <td>${a.agent}</td>
       <td class="data">${String(a.data).slice(0, 120)}</td></tr>`).join("")
       || `<tr><td colspan="5" class="data">no alerts yet</td></tr>`;
@@ -217,6 +228,7 @@ async function refresh() {
 }
 refresh();
 setInterval(refresh, 3000);
+document.getElementById("search").addEventListener("input", refresh);
 </script>
 </body>
 </html>

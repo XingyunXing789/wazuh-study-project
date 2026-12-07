@@ -160,6 +160,40 @@ class TestDedupAndPagination(unittest.TestCase):
         rows = store.list_alerts()
         self.assertEqual(rows[0]["count"], 1)
         self.assertEqual(rows[0]["last_seen"], "2026-01-01 00:00:00")
+        self.assertIs(rows[0]["ack"], False)
+
+
+class TestSearchAndAck(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="mw_ack_")
+        self.store = Store(data_dir=self.tmp, dedup_window=0)
+        self._save("Failed password for root", "web-1")
+        self._save("error: disk full on /dev/sda", "db-1")
+
+    def _save(self, data, agent):
+        self.store.save_alert({
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "rule": {"id": 100004, "level": 5, "name": "auth_failure",
+                     "description": "d"},
+            "agent": agent, "event_type": "log", "data": data})
+
+    def test_text_search_is_case_insensitive(self):
+        rows = self.store.list_alerts(query="password")
+        self.assertEqual([r["agent"] for r in rows], ["web-1"])
+        rows = self.store.list_alerts(query="DB-1")
+        self.assertEqual([r["agent"] for r in rows], ["db-1"])
+
+    def test_ack_flow_and_unacked_stat(self):
+        self.assertEqual(self.store.stats()["unacked"], 2)
+        alert_id = self.store.list_alerts()[0]["id"]
+        self.assertEqual(self.store.ack_alerts([alert_id]), 1)
+        self.assertEqual(self.store.stats()["unacked"], 1)
+        self.assertEqual(len(self.store.list_alerts(ack=True)), 1)
+        self.assertEqual(len(self.store.list_alerts(ack=False)), 1)
+        self.assertTrue(self.store.list_alerts(ack=True)[0]["ack"])
+
+    def test_ack_empty_list_is_noop(self):
+        self.assertEqual(self.store.ack_alerts([]), 0)
 
 
 class TestTacticAnalytics(unittest.TestCase):

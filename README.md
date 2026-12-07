@@ -25,6 +25,8 @@ written in pure Python (standard library only by default; an optional
 | **Alert retention** (purge old alerts) | `store.purge_alerts` + `mw.py purge` | indexer lifecycle policy |
 | Event receiver on port **1514** | `mini_wazuh/manager/remoted.py` | `src/remoted/` |
 | **Alert deduplication** (identical alerts folded within a window, ×N badge) | `store.save_alert` | indexer aggregation |
+| **Alert text search** (`?q=` + dashboard search box) | `store.list_alerts` | API query filters |
+| **Alert acknowledgment** (triage: `ack` badge, unacked stat) | `store.ack_alerts` | alert status in the Wazuh UI |
 | **Alert pagination** (`/alerts?offset=`) | `api/server.py` | API pagination |
 | Rule engine with regex rules, **frequency** rules and **cross-agent correlation** | `mini_wazuh/manager/engine.py` | `src/engine/` (v5) / `analysisd` (v4) |
 | **Rule tester** (dry-run, counters untouched) | `engine.test` + `POST /rules/test` + `mw.py test` | `wazuh-logtest` |
@@ -72,6 +74,8 @@ python mw.py blocklist                            # see the blocked IP
 ```powershell
 python mw.py status      # agents + alert counters
 python mw.py alerts 20 --offset 20   # latest alerts, paged
+python mw.py alerts -q "password"    # search rule / agent / data
+python mw.py ack 12 13               # mark alerts acknowledged
 python mw.py rules       # loaded rules (incl. frequency / response / MITRE flags)
 python mw.py reload      # hot-reload the ruleset on the manager
 python mw.py purge 30    # retention: delete alerts older than 30 days
@@ -164,4 +168,4 @@ tests/          test_engine.py · test_config.py · test_api.py · smoke_test.py
 - multiple agents over the real network (change `manager_host`)
 - push configuration from manager to agents (real Wazuh has agent.conf remoting)
 - TLS certificates for the API instead of a bearer token
-- alert search by free text (`/alerts?q=...`)
+- bulk acknowledge in the dashboard (checkbox column)

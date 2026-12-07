@@ -1,63 +1,134 @@
-"""Simple JSON-file storage.
+"""SQLite storage: agent registry + alerts.
 
-This simulates what the real Wazuh does with wazuh-db (agent registry)
-and alerts.json (detection output). Real code: src/wazuh_db/, src/init/.
+Real Wazuh also uses SQLite inside wazuh-db for per-agent state, and the
+manager writes alerts out to alerts.json / forwards them to the indexer.
+Replaced the earlier JSON-file version with SQLite so we learn how a real
+multi-threaded server stores state safely (one connection per operation +
+a lock, which is the simplest correct pattern).
 """
-import json
 import os
+import sqlite3
 import threading
+import time
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+ONLINE_WINDOW = 30  # seconds: agent counts as "active" if seen within this
 
 
 class Store:
-    """Thread-safe JSON storage for agents and alerts."""
-
     def __init__(self, data_dir=DATA_DIR):
         self.data_dir = os.path.abspath(data_dir)
         os.makedirs(self.data_dir, exist_ok=True)
-        self.agents_file = os.path.join(self.data_dir, "agents.json")
-        self.alerts_file = os.path.join(self.data_dir, "alerts.json")
+        self.db_path = os.path.join(self.data_dir, "mini_wazuh.db")
         self.lock = threading.Lock()
+        self._init_db()
 
-    def _load(self, path, default):
-        if not os.path.exists(path):
-            return default
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+    def _connect(self):
+        return sqlite3.connect(self.db_path)
 
-    def _save(self, path, data):
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+    def _init_db(self):
+        with self._connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS agents (
+                    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name      TEXT UNIQUE NOT NULL,
+                    ip        TEXT DEFAULT '127.0.0.1',
+                    os_info   TEXT DEFAULT '',
+                    last_seen REAL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS alerts (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp   TEXT NOT NULL,
+                    rule_id     INTEGER,
+                    rule_level  INTEGER,
+                    rule_name   TEXT,
+                    description TEXT,
+                    agent       TEXT,
+                    event_type  TEXT,
+                    data        TEXT
+                );
+            """)
 
     # ---------- agents (like wazuh-db) ----------
-    def register_agent(self, name, ip="127.0.0.1"):
-        """Register an agent if it does not exist, return its record."""
-        with self.lock:
-            agents = self._load(self.agents_file, {})
-            if name not in agents:
-                agents[name] = {
-                    "id": str(len(agents) + 1),
-                    "name": name,
-                    "ip": ip,
-                    "status": "active",
-                    "last_seen": "",
-                }
-                self._save(self.agents_file, agents)
-            return agents[name]
+    @staticmethod
+    def _agent_dict(row):
+        aid, name, ip, os_info, last_seen = row
+        status = "active" if time.time() - last_seen <= ONLINE_WINDOW else "offline"
+        return {
+            "id": aid,
+            "name": name,
+            "ip": ip,
+            "os": os_info,
+            "status": status,
+            "last_seen": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(last_seen))
+                         if last_seen else "",
+        }
+
+    def register_agent(self, name, ip="127.0.0.1", os_info=""):
+        """Insert the agent if new (auto-enrollment) and refresh last_seen."""
+        with self.lock, self._connect() as db:
+            db.execute("INSERT OR IGNORE INTO agents(name, ip, os_info) VALUES(?,?,?)",
+                       (name, ip, os_info))
+            db.execute("UPDATE agents SET last_seen=? WHERE name=?",
+                       (time.time(), name))
+            row = db.execute(
+                "SELECT id, name, ip, os_info, last_seen FROM agents WHERE name=?",
+                (name,)).fetchone()
+        return self._agent_dict(row)
+
+    def touch_agent(self, name):
+        """Heartbeat: only refresh last_seen. Returns False if unknown agent."""
+        with self.lock, self._connect() as db:
+            cur = db.execute("UPDATE agents SET last_seen=? WHERE name=?",
+                             (time.time(), name))
+            return cur.rowcount > 0
 
     def list_agents(self):
-        with self.lock:
-            return list(self._load(self.agents_file, {}).values())
+        with self.lock, self._connect() as db:
+            rows = db.execute(
+                "SELECT id, name, ip, os_info, last_seen FROM agents ORDER BY id"
+            ).fetchall()
+        return [self._agent_dict(r) for r in rows]
 
-    # ---------- alerts (like alerts.json) ----------
+    # ---------- alerts (like alerts.json / the indexer) ----------
     def save_alert(self, alert):
-        with self.lock:
-            alerts = self._load(self.alerts_file, [])
-            alerts.append(alert)
-            self._save(self.alerts_file, alerts)
+        with self.lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO alerts(timestamp, rule_id, rule_level, rule_name,"
+                " description, agent, event_type, data)"
+                " VALUES(?,?,?,?,?,?,?,?)",
+                (alert["timestamp"], alert["rule"]["id"], alert["rule"]["level"],
+                 alert["rule"]["name"], alert["rule"]["description"],
+                 alert["agent"], alert["event_type"], alert["data"]))
 
     def list_alerts(self, limit=100):
-        with self.lock:
-            alerts = self._load(self.alerts_file, [])
-            return alerts[-limit:]
+        with self.lock, self._connect() as db:
+            rows = db.execute(
+                "SELECT timestamp, rule_id, rule_level, rule_name, description,"
+                " agent, event_type, data FROM alerts ORDER BY id DESC LIMIT ?",
+                (limit,)).fetchall()
+        return [{
+            "timestamp": r[0],
+            "rule": {"id": r[1], "level": r[2], "name": r[3], "description": r[4]},
+            "agent": r[5], "event_type": r[6], "data": r[7],
+        } for r in rows]
+
+    # ---------- stats (for the dashboard / CLI) ----------
+    def stats(self):
+        with self.lock, self._connect() as db:
+            total_alerts = db.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
+            by_level = dict(db.execute(
+                "SELECT rule_level, COUNT(*) FROM alerts GROUP BY rule_level"
+            ).fetchall())
+            total_agents = db.execute("SELECT COUNT(*) FROM agents").fetchone()[0]
+            active_agents = db.execute(
+                "SELECT COUNT(*) FROM agents WHERE last_seen >= ?",
+                (time.time() - ONLINE_WINDOW,)).fetchone()[0]
+        return {
+            "total_alerts": total_alerts,
+            "alerts_by_level": by_level,
+            "total_agents": total_agents,
+            "active_agents": active_agents,
+            "high_severity": sum(c for lvl, c in by_level.items()
+                                 if lvl is not None and lvl >= 10),
+        }

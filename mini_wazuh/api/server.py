@@ -13,10 +13,15 @@ Endpoints:
   GET  /analytics               -> chart data
   GET  /agents                  -> agents
   GET  /alerts?limit=N&level=L&min_level=M&agent=NAME
-  GET  /rules                   -> loaded rules
+  GET  /alerts/export?format=csv&limit=N  -> CSV download (same filters)
+  GET  /rules                   -> loaded rules (with enabled flag)
   POST /agents                  -> manual registration
   POST /rules/reload            -> reload ruleset
+  POST /alerts/purge {"days"}   -> retention cleanup
+  POST /rules/test {"text": ...}-> dry-run rule tester (counters untouched)
 """
+import csv
+import io
 import json
 import os
 import secrets
@@ -92,6 +97,10 @@ class ApiHandler(BaseHTTPRequestHandler):
         q = parse_qs(parsed.query)
         if route == "/agents":
             self._send(200, {"data": self.store.list_agents()})
+        elif route == "/alerts/export":
+            alerts = self._filter_alerts(q)
+            self._send(200, self._alerts_csv(alerts),
+                       "text/csv; charset=utf-8")
         elif route == "/alerts":
             alerts = self._filter_alerts(q)
             self._send(200, {"data": alerts, "count": len(alerts)})
@@ -107,6 +116,19 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._send(200, self.store.analytics(rule_tactics))
         else:
             self._send(404, {"error": f"unknown route {route}"})
+
+    @staticmethod
+    def _alerts_csv(alerts):
+        """Render alerts as CSV bytes for spreadsheet export."""
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["timestamp", "rule_id", "level", "rule_name",
+                         "agent", "event_type", "data"])
+        for a in alerts:
+            writer.writerow([a["timestamp"], a["rule"]["id"],
+                             a["rule"]["level"], a["rule"]["name"],
+                             a["agent"], a["event_type"], a["data"]])
+        return buf.getvalue().encode("utf-8")
 
     def do_POST(self):
         if not self._authorized():
@@ -125,6 +147,10 @@ class ApiHandler(BaseHTTPRequestHandler):
             days = int(body.get("days", 30))
             removed = self.store.purge_alerts(days)
             self._send(200, {"data": f"{removed} alerts older than {days}d purged"})
+        elif self.path == "/rules/test":
+            text = body.get("text", "")
+            event_type = body.get("type", "log")
+            self._send(200, {"data": self.engine.test(text, event_type)})
         else:
             self._send(404, {"error": "not found"})
 

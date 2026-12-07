@@ -10,6 +10,11 @@ New in v2:
     Wazuh rule 5712 vs plain 5710).
   - "response": active-response hook name, passed through in the alert so
     the manager can trigger it (see manager/active_response.py).
+
+New in v3:
+  - per-rule enable/disable from manager.conf.json ("disabled_rules").
+  - test(text): dry-run a log line against the ruleset without touching
+    frequency counters — the "rule tester" exposed by POST /rules/test.
 """
 import collections
 import json
@@ -21,17 +26,58 @@ RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rul
 
 
 class RuleEngine:
-    def __init__(self, rules_file=RULES_FILE):
+    def __init__(self, rules_file=RULES_FILE, disabled=None):
         self.rules_file = rules_file
         self.rules = []
+        self.disabled = {int(r) for r in (disabled or [])}
         self._counters = {}     # {(rule_id, agent): deque[timestamps]}
         self.load_rules()
 
     def load_rules(self):
-        """(Re)load rules from disk, sorted by id. Resets frequency counters."""
+        """(Re)load rules from disk, sorted by id. Resets frequency counters.
+
+        "enabled" is stamped on every rule from the disabled set, so the
+        API/dashboard can show which rules are turned off.
+        """
         with open(self.rules_file, "r", encoding="utf-8") as f:
             self.rules = sorted(json.load(f), key=lambda r: r["id"])
+        for rule in self.rules:
+            rule["enabled"] = rule["id"] not in self.disabled
         self._counters = {}
+
+    def set_disabled(self, rule_ids):
+        """Change the disabled set at runtime (e.g. from a future endpoint)."""
+        self.disabled = {int(r) for r in (rule_ids or [])}
+        for rule in self.rules:
+            rule["enabled"] = rule["id"] not in self.disabled
+
+    def test(self, text, event_type="log"):
+        """Dry-run: which rules match this text? Counters are NOT touched.
+
+        Frequency rules are reported as "would fire after N matches in Ts"
+        instead of firing, so testing never skews live detection state.
+        """
+        results = []
+        for rule in self.rules:
+            if rule.get("applies_to") != event_type:
+                continue
+            if not re.search(rule["pattern"], text):
+                continue
+            freq = rule.get("frequency")
+            if not rule.get("enabled", True):
+                note = "disabled"
+            elif freq:
+                note = (f"would fire after {freq['count']} matches "
+                        f"in {freq['seconds']}s")
+            else:
+                note = "fires immediately"
+            results.append({
+                "id": rule["id"], "level": rule["level"],
+                "name": rule["name"], "description": rule["description"],
+                "enabled": rule.get("enabled", True),
+                "mitre": rule.get("mitre"), "note": note,
+            })
+        return results
 
     def _frequency_reached(self, rule, agent, freq):
         """True when this rule matched `count` times within `seconds`.
@@ -59,6 +105,8 @@ class RuleEngine:
         """
         alerts = []
         for rule in self.rules:
+            if not rule.get("enabled", True):
+                continue
             if rule.get("applies_to") != event["type"]:
                 continue
             if not re.search(rule["pattern"], str(event["data"])):

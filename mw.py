@@ -9,6 +9,8 @@ Usage:
   python mw.py rules             list loaded detection rules
   python mw.py reload            reload the ruleset on the manager
   python mw.py purge [days]      delete alerts older than N days (default 30)
+  python mw.py test "text"       dry-run a log line against the ruleset
+  python mw.py export [file.csv] export alerts to CSV (default alerts_export.csv)
   python mw.py blocklist         show IPs blocked by active response
 """
 import argparse
@@ -100,6 +102,38 @@ def cmd_purge(args):
         print(json.load(r)["data"])
 
 
+def cmd_test(args):
+    """Dry-run: which rules match this text? (frequency counters untouched)"""
+    req = urllib.request.Request(
+        API + "/rules/test",
+        data=json.dumps({"text": " ".join(args.text)}).encode("utf-8"),
+        method="POST",
+        headers={**_auth_headers(), "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        results = json.load(r)["data"]
+    if not results:
+        print("no rule matched — try 'Failed password for root' or 'error: disk'")
+        return
+    for res in results:
+        flag = "" if res["enabled"] else "  [DISABLED]"
+        mitre = f"  MITRE {res['mitre']['id']}" if res.get("mitre") else ""
+        print(f"[{res['id']}] L{res['level']:<2} {res['name']:<26} "
+              f"{res['note']}{flag}{mitre}")
+
+
+def cmd_export(args):
+    """Download alerts as CSV for Excel/spreadsheet analysis."""
+    target = args.file or "alerts_export.csv"
+    req = urllib.request.Request(API + "/alerts/export",
+                                 headers=_auth_headers())
+    with urllib.request.urlopen(req, timeout=10) as r:
+        data = r.read()
+    with open(target, "wb") as f:
+        f.write(data)
+    rows = max(len(data.decode("utf-8").strip().splitlines()) - 1, 0)
+    print(f"exported {rows} alerts -> {target}")
+
+
 def cmd_blocklist(_):
     if os.path.exists(BLOCKLIST):
         with open(BLOCKLIST, "r", encoding="utf-8") as f:
@@ -119,10 +153,15 @@ def main():
     sub.add_parser("reload")
     p_purge = sub.add_parser("purge")
     p_purge.add_argument("days", nargs="?", type=int, default=30)
+    p_test = sub.add_parser("test")
+    p_test.add_argument("text", nargs="+")
+    p_export = sub.add_parser("export")
+    p_export.add_argument("file", nargs="?", default=None)
     sub.add_parser("blocklist")
     args = parser.parse_args()
     {"status": cmd_status, "alerts": cmd_alerts, "agents": cmd_agents,
      "rules": cmd_rules, "reload": cmd_reload, "purge": cmd_purge,
+     "test": cmd_test, "export": cmd_export,
      "blocklist": cmd_blocklist}[args.cmd](args)
 
 

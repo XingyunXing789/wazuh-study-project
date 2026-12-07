@@ -34,6 +34,7 @@ DEFAULT_MANAGER = {
     "api_port": 55000,
     "data_dir": "mini_wazuh/data",
     "retention_days": 0,          # 0 = keep alerts forever
+    "disabled_rules": [],         # rule ids that are loaded but never fire
 }
 
 

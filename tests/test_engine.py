@@ -90,5 +90,36 @@ class TestProtocol(unittest.TestCase):
             decode(bytes(blob))
 
 
+class TestDisabledAndTester(unittest.TestCase):
+    def test_disabled_rule_is_loaded_but_never_fires(self):
+        engine = RuleEngine(disabled={100004})
+        alerts = engine.analyze(log_event("Failed password for admin"))
+        self.assertFalse(any(a["rule"]["id"] == 100004 for a in alerts))
+        record = [r for r in engine.rules if r["id"] == 100004][0]
+        self.assertFalse(record["enabled"])
+
+    def test_set_disabled_at_runtime(self):
+        engine = RuleEngine()
+        self.assertTrue(engine.analyze(log_event("Failed password")))
+        engine.set_disabled([100004, 100005, 100008])
+        self.assertEqual(engine.analyze(log_event("Failed password")), [])
+
+    def test_tester_lists_rules_without_touching_counters(self):
+        engine = RuleEngine()
+        results = {r["id"]: r for r in engine.test("Failed password for root")}
+        self.assertIn(100004, results)
+        self.assertIn(100005, results)
+        self.assertIn("3 matches", results[100005]["note"])
+        # dry-run must not push the brute-force counter
+        alerts = engine.analyze(log_event("Failed password for root"))
+        self.assertFalse(any(a["rule"]["id"] == 100005 for a in alerts))
+
+    def test_tester_reports_disabled_and_no_match(self):
+        engine = RuleEngine(disabled={100004})
+        results = {r["id"]: r for r in engine.test("Failed password")}
+        self.assertEqual(results[100004]["note"], "disabled")
+        self.assertEqual(engine.test("totally benign line"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

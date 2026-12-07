@@ -1,5 +1,7 @@
 # mini-wazuh
 
+![tests](https://github.com/XingyunXing789/wazuh-study-project/actions/workflows/tests.yml/badge.svg)
+
 An educational, from-scratch rebuild of the core architecture of
 [Wazuh](https://github.com/wazuh/wazuh) — the open-source security platform (XDR/SIEM) —
 written in pure Python (standard library only, zero dependencies).
@@ -21,6 +23,9 @@ written in pure Python (standard library only, zero dependencies).
 | **Alert retention** (purge old alerts) | `store.purge_alerts` + `mw.py purge` | indexer lifecycle policy |
 | Event receiver on port **1514** | `mini_wazuh/manager/remoted.py` | `src/remoted/` |
 | Rule engine with regex rules, **frequency** rules and **cross-agent correlation** | `mini_wazuh/manager/engine.py` | `src/engine/` (v5) / `analysisd` (v4) |
+| **Rule tester** (dry-run, counters untouched) | `engine.test` + `POST /rules/test` + `mw.py test` | `wazuh-logtest` |
+| **Alert CSV export** | `GET /alerts/export` + `mw.py export` | API alert export |
+| **Per-rule enable/disable** from manager config | `disabled_rules` in `manager.conf.json` | `<rule>` overrides |
 | **MITRE ATT&CK tags** on rules and alerts | `mini_wazuh/ruleset/rules.json` | ruleset MITRE mappings |
 | Active response (**block_ip** → blocklist) | `mini_wazuh/manager/active_response.py` | `src/os_execd/` |
 | Vulnerability detection lite (package inventory vs CVE feed) | `mini_wazuh/manager/vuln.py` | `src/wazuh_modules/vulnerability_scanner/` |
@@ -63,14 +68,19 @@ python mw.py alerts 20   # latest alerts
 python mw.py rules       # loaded rules (incl. frequency / response / MITRE flags)
 python mw.py reload      # hot-reload the ruleset on the manager
 python mw.py purge 30    # retention: delete alerts older than 30 days
+python mw.py test "Failed password for root"   # dry-run: which rules match?
+python mw.py export alerts.csv                 # export alerts as CSV
 ```
 
-### Tests
+### Tests & CI
 
 ```powershell
-python -m unittest tests.test_engine tests.test_config -v   # unit tests
-python tests/smoke_test.py                                  # end-to-end
+python -m unittest discover -s tests -p "test_*.py" -v   # unit tests
+python tests/smoke_test.py                               # end-to-end
 ```
+
+GitHub Actions runs both on Python 3.10/3.11/3.12 for every push
+(`.github/workflows/tests.yml`).
 
 ## Configuration
 
@@ -79,13 +89,16 @@ Two JSON files, designed like `ossec.conf` but beginner-friendly:
 | File | Applies to | Key settings |
 |---|---|---|
 | `mini_wazuh/agent.conf.json` | `run_agent.py` | `name`, `manager_host`, `manager_port`, `interval`, `watch_dirs`, `log_files`, `ignore_patterns`, `key_file` |
-| `mini_wazuh/manager.conf.json` | `run_manager.py` | `host`, `remote_port`, `api_port`, `data_dir`, `retention_days` |
+| `mini_wazuh/manager.conf.json` | `run_manager.py` | `host`, `remote_port`, `api_port`, `data_dir`, `retention_days`, `disabled_rules` |
 
 - Defaults live in `mini_wazuh/config.py`; a config file only overrides what it
   needs (deep merge). **Unknown keys raise a clear error** — typos like
   `watch_dir` vs `watch_dirs` are caught at startup instead of failing silently.
 - Relative paths are resolved against the project root.
 - `retention_days > 0` purges old alerts automatically on every manager start.
+- `disabled_rules` (manager): rule ids that stay loaded but never fire — e.g.
+  `[100001]` shows a grey "disabled" badge in the dashboard and
+  `mw.py rules`, exactly like turning off a rule in the real manager UI.
 - **Rules**: `mini_wazuh/ruleset/rules.json` — each rule has `id`, `level`, `name`,
   `applies_to` (`log`/`integrity`), regex `pattern`, optional
   `frequency` (`{"count": N, "seconds": T}`), optional `"correlate": "all_agents"`
@@ -129,12 +142,13 @@ mini_wazuh/
 └── data/             runtime state (gitignored)
 run_manager.py  run_agent.py  mw.py
 tests/          test_engine.py · test_config.py · smoke_test.py
+.github/        workflows/tests.yml (CI: unit + smoke on 3.10–3.12)
 ```
 
 ## Ideas for your own improvements
 
 - real AES via the `cryptography` package (keep the enrollment handshake)
-- manager config: per-rule enable/disable list (like `<rule id="...">` overrides)
+- scheduled rule reload (watch rules.json mtime) instead of manual reload
 - alert severity decay / rule grouping by tactic
 - multiple agents over the real network (change `manager_host`)
 - replace the XOR layer after learning why it is not real crypto

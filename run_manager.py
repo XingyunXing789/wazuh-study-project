@@ -31,7 +31,7 @@ def main():
                         BASE, ("data_dir",))
 
     store = Store(data_dir=cfg["data_dir"])
-    engine = RuleEngine()
+    engine = RuleEngine(disabled=cfg["disabled_rules"])
     ar = ActiveResponse(store.data_dir)
     remoted = RemotedServer(host=cfg["host"], port=cfg["remote_port"],
                             store=store, engine=engine, ar=ar)
@@ -42,7 +42,8 @@ def main():
     print("=" * 62)
     remoted.start()
     start_api(host=cfg["host"], port=cfg["api_port"], store=store, engine=engine)
-    print(f"[engine] {len(engine.rules)} rules loaded from ruleset/rules.json")
+    print(f"[engine] {len(engine.rules)} rules loaded from ruleset/rules.json"
+          + (f" ({len(engine.disabled)} disabled)" if engine.disabled else ""))
     print(f"[vulndb] {len(remoted.vuln.feed)} CVE feed entries loaded")
     print(f"[store ] SQLite database: {store.db_path}")
 

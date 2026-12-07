@@ -1,0 +1,42 @@
+[
+  {
+    "id": 100001,
+    "level": 3,
+    "name": "file_added",
+    "applies_to": "integrity",
+    "pattern": "\"action\":\\s*\"added\"",
+    "description": "New file detected in watched directory"
+  },
+  {
+    "id": 100002,
+    "level": 5,
+    "name": "file_modified",
+    "applies_to": "integrity",
+    "pattern": "\"action\":\\s*\"modified\"",
+    "description": "Watched file was modified (FIM event)"
+  },
+  {
+    "id": 100003,
+    "level": 7,
+    "name": "file_deleted",
+    "applies_to": "integrity",
+    "pattern": "\"action\":\\s*\"deleted\"",
+    "description": "Watched file was deleted (possible tampering)"
+  },
+  {
+    "id": 100004,
+    "level": 5,
+    "name": "auth_failure",
+    "applies_to": "log",
+    "pattern": "(?i)(failed password|authentication failure)",
+    "description": "Single authentication failure detected (like sshd rule 5710)"
+  },
+  {
+    "id": 100005,
+    "level": 3,
+    "name": "generic_error",
+    "applies_to": "log",
+    "pattern": "(?i)\\berror\\b",
+    "description": "Log line contains the word 'error'"
+  }
+]

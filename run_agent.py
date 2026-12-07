@@ -32,6 +32,8 @@ def main():
         log_files=[LOG_FILE],
         ignore_patterns=["*.tmp"],
         os_info=f"{platform.system()} {platform.release()} (Python {platform.python_version()})",
+        key_file=os.path.join(BASE, "mini_wazuh", "data",
+                              "agent_mini-agent-1_key.json"),
     )
     agent.start(interval=5.0)
 

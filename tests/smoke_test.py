@@ -1,15 +1,16 @@
 """End-to-end smoke test: manager + agent + API on alternate ports.
 
 Run:  python tests/smoke_test.py
-Covers: registration, heartbeat, log rules, frequency brute-force rule,
-active response blocklist, FIM event, vulnerability detection, API routes,
-and the dashboard HTML endpoint.
+Covers: enrollment + per-agent keys, identity (spoof) rejection, log rules,
+frequency brute-force rule, active response blocklist, FIM event,
+vulnerability detection, API token auth, and the dashboard HTML endpoint.
 """
 import json
 import os
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -38,36 +39,64 @@ time.sleep(0.5)
 
 agent = MiniAgent("smoke-agent", manager_port=PORT_REMOTE,
                   watch_dirs=[os.path.join(tmp, "watched")],
-                  log_files=[os.path.join(tmp, "watched", "sample.log")])
+                  log_files=[os.path.join(tmp, "watched", "sample.log")],
+                  key_file=os.path.join(tmp, "agent_smoke-agent_key.json"))
 agent._connect()
 
-def send(event):
-    protocol.send(agent._sock, (json.dumps(event) + "\n").encode("utf-8"))
+# 1) enrollment: fresh agent receives and stores a unique key
+assert agent.key == protocol.KEY, "fresh agent should start with bootstrap key"
+agent.enroll()
+assert agent.key != protocol.KEY, "agent did not receive a per-agent key"
+with open(remoted.keys_file, "r", encoding="utf-8") as f:
+    keys = json.load(f)
+assert keys.get("smoke-agent") == agent.key, "manager did not persist the key"
+print(f"[ok] enrollment: unique key issued and persisted "
+      f"({len(keys)} agent key on file)")
 
-# 1) heartbeat -> registration
+def send(event):
+    protocol.send(agent._sock, (json.dumps(event) + "\n").encode("utf-8"),
+                  key=agent.key)
+
+# 2) per-agent-key traffic: heartbeat + brute force + FIM + vulnerable inventory
 send({"type": "heartbeat", "agent": "smoke-agent", "data": ""})
-# 2) brute force: 3 failed passwords -> rule 100004 x3, 100005 once + blocklist
 for _ in range(3):
     send({"type": "log", "agent": "smoke-agent",
           "data": "Failed password for root from 10.0.0.8"})
-# 3) FIM event
 send({"type": "integrity", "agent": "smoke-agent",
       "data": json.dumps({"action": "modified", "file": "test.txt",
                           "sha256": "abc", "size": 3, "mtime": 1})})
-# 4) vulnerable inventory
 send({"type": "inventory", "agent": "smoke-agent",
       "data": json.dumps({"packages": {"urllib3": "1.25.0", "safe-pkg": "9.9"}})})
 time.sleep(1.0)
 
-def api(path):
-    with urllib.request.urlopen(f"http://127.0.0.1:{PORT_API}{path}") as r:
-        body = r.read()
-    return r.status, json.loads(body) if r.headers["Content-Type"].startswith("application/json") else body
+# 3) identity check: right key, wrong claimed identity -> connection dropped
+send({"type": "log", "agent": "impostor",
+      "data": "Failed password for root from 10.0.0.9"})
+time.sleep(0.5)
 
-status, agents = api("/agents")[0], api("/agents")[1]["data"]
-_, alerts = api("/alerts?limit=100")[0], api("/alerts?limit=100")[1]["data"]
-_, stats = api("/stats")[0], api("/stats")[1]
+def api(path, token=None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT_API}{path}",
+                                 headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            body = r.read()
+            ct = r.headers["Content-Type"]
+            return r.status, json.loads(body) if ct.startswith("application/json") else body
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+# 4) API token auth
+code401, _ = api("/stats")
+token = open(os.path.join(tmp, "api_token.txt"), encoding="utf-8").read().strip()
+code200, stats = api("/stats", token=token)
+print(f"[ok] API auth: no token -> {code401} (want 401), "
+      f"good token -> {code200} (want 200)")
+
+_, agents = api("/agents", token=token)[0], api("/agents", token=token)[1]["data"]
+alerts = api("/alerts?min_level=5", token=token)[1]["data"]
 code, html = api("/")
+_, filtered = api("/alerts?level=10", token=token)[0], api("/alerts?level=10", token=token)[1]
 
 rule_ids = sorted({a["rule"]["id"] for a in alerts})
 print(f"agents registered : {[a['name'] for a in agents]}")
@@ -76,9 +105,13 @@ print(f"stats             : {stats}")
 print(f"dashboard GET /   : HTTP {code}, {len(html)} bytes")
 print(f"blocklist         : {open(os.path.join(tmp, 'blocklist.txt')).read().strip()}")
 
+assert code401 == 401 and code200 == 200, "API token auth broken"
 assert len(agents) == 1, "agent not registered"
 assert 100004 in rule_ids and 100002 in rule_ids and 100005 in rule_ids \
        and 109001 in rule_ids, f"missing expected rules: {rule_ids}"
+assert all(a["agent"] == "smoke-agent" for a in alerts), \
+       "impostor event was accepted (identity check failed)"
+assert all(a["rule"]["level"] >= 5 for a in filtered["data"]), "min_level filter broken"
 assert stats["high_severity"] == 1, "brute-force alert not counted as high severity"
 assert code == 200 and b"Mini-" in html, "dashboard not served"
 assert "10.0.0.8" in open(os.path.join(tmp, "blocklist.txt")).read(), "IP not blocked"

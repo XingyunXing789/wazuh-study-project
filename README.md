@@ -16,12 +16,14 @@ written in pure Python (standard library only, zero dependencies).
 | Log collection (multi-file tail) | `mini_wazuh/agent/logcollector.py` | `src/logcollector/` |
 | File integrity monitoring (SHA256 + size/mtime, ignore lists) | `mini_wazuh/agent/syscheck.py` | `src/syscheckd/` |
 | Encrypted framing protocol (XOR keystream + HMAC, length-prefixed) | `mini_wazuh/protocol.py` | `src/shared/` (AES) |
+| **Per-agent enrollment keys** (unique key issued at first contact, spoof rejection) | `manager/remoted.py` + `agent/client_agent.py` | `src/os_auth/` + `src/remoted/` |
 | Event receiver on port **1514** | `mini_wazuh/manager/remoted.py` | `src/remoted/` |
-| Rule engine with regex rules + **frequency** rules | `mini_wazuh/manager/engine.py` | `src/engine/` (v5) / `analysisd` (v4) |
+| Rule engine with regex rules, **frequency** rules and **cross-agent correlation** | `mini_wazuh/manager/engine.py` | `src/engine/` (v5) / `analysisd` (v4) |
+| **MITRE ATT&CK tags** on rules and alerts | `mini_wazuh/ruleset/rules.json` | ruleset MITRE mappings |
 | Active response (**block_ip** → blocklist) | `mini_wazuh/manager/active_response.py` | `src/os_execd/` |
 | Vulnerability detection lite (package inventory vs CVE feed) | `mini_wazuh/manager/vuln.py` | `src/wazuh_modules/vulnerability_scanner/` |
 | Agent registry in **SQLite** + heartbeat/offline detection | `mini_wazuh/manager/store.py` | `src/wazuh_db/` |
-| REST API on port **55000** | `mini_wazuh/api/server.py` | `api/` + `framework/` |
+| REST API on port **55000** (bearer-token auth, query filters) | `mini_wazuh/api/server.py` | `api/` + `framework/` |
 | Web dashboard (auto-refresh, analytics charts) | `mini_wazuh/api/dashboard.html` | `wazuh-dashboard` |
 | CLI client | `mw.py` | `manage_agents` / `wazuh-control` |
 
@@ -71,11 +73,17 @@ python tests/smoke_test.py                # end-to-end (alt ports, temp data dir
 
 - **Rules**: `mini_wazuh/ruleset/rules.json` — each rule has `id`, `level`, `name`,
   `applies_to` (`log`/`integrity`), regex `pattern`, optional
-  `frequency` (`{"count": N, "seconds": T}`) and `response` (`block_ip`).
+  `frequency` (`{"count": N, "seconds": T}`), optional `"correlate": "all_agents"`
+  (one shared counter across every agent — distributed-attack detection), optional
+  `response` (`block_ip`) and optional `mitre` (`{"id", "tactic", "name"}`).
   Hot-reload with `python mw.py reload` or `POST /rules/reload`.
 - **CVE feed**: `mini_wazuh/ruleset/vuln_feed.json` — matched against the agent's
   Python package inventory every minute.
-- **Data**: `mini_wazuh/data/` — SQLite DB (`mini_wazuh.db`), `blocklist.txt`.
+- **API auth**: the manager generates `mini_wazuh/data/api_token.txt` on first
+  start; every API call needs `Authorization: Bearer <token>` (the dashboard
+  gets it injected automatically; `mw.py` reads the file for you).
+- **Data**: `mini_wazuh/data/` — SQLite DB (`mini_wazuh.db`), `api_token.txt`,
+  `agent_keys.json` (per-agent enrollment keys), `blocklist.txt`.
 
 ## API
 
@@ -94,12 +102,12 @@ python tests/smoke_test.py                # end-to-end (alt ports, temp data dir
 
 ```
 mini_wazuh/
-├── agent/            client_agent.py · logcollector.py · syscheck.py
+├── agent/            client_agent.py (enrollment + loop) · logcollector.py · syscheck.py
 ├── manager/          remoted.py · engine.py · store.py · wazuh_db.py
 │                     active_response.py · vuln.py
-├── api/              server.py · dashboard.html
-├── ruleset/          rules.json · vuln_feed.json
-├── protocol.py       framed 'encrypted' transport (shared agent/manager)
+├── api/              server.py (token auth) · dashboard.html (charts)
+├── ruleset/          rules.json (frequency/correlate/mitre) · vuln_feed.json
+├── protocol.py       framed 'encrypted' transport with per-agent keys
 └── data/             runtime state (gitignored)
 run_manager.py  run_agent.py  mw.py
 tests/          test_engine.py · smoke_test.py
@@ -107,8 +115,8 @@ tests/          test_engine.py · smoke_test.py
 
 ## Ideas for your own improvements
 
-- rule correlation across multiple agents
-- real AES via the `cryptography` package + per-agent enrollment keys
-- alert severity decay / MITRE ATT&CK tagging
-- multiple agents over the network (change `manager_host`)
+- real AES via the `cryptography` package (keep the enrollment handshake)
+- agent-side config file (`agent.conf`) instead of constructor arguments
+- alert severity decay / rule grouping by tactic
+- multiple agents over the real network (change `manager_host`)
 - replace the XOR layer after learning why it is not real crypto

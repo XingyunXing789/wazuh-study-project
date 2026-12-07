@@ -1,15 +1,22 @@
 """Remoted: TCP server that receives encrypted events from agents.
 
-Real code: src/remoted/ — listens on port 1514, decrypts agent traffic
-and forwards events to the analysis engine.
+Real code: src/remoted/ + src/os_auth/ — the manager listens on port
+1514, identifies agents by their per-agent keys, and the auth service
+issues new keys at enrollment.
 
-New in v2:
-  - uses mini_wazuh/protocol.py (framed + 'encrypted' messages)
-  - heartbeats refresh agent last_seen (offline detection)
-  - inventory events go to the vulnerability detector
-  - alerts with a "response" trigger the active-response module
+Our flow (os_auth lite):
+  1. A fresh agent connects and sends {"type": "enroll", ...} encrypted
+     with the shared bootstrap key.
+  2. The manager generates a unique random key for that agent, persists
+     it to data/agent_keys.json, and replies (still over the bootstrap
+     key).
+  3. From then on, every message from that agent must carry a valid HMAC
+     under its own key — the manager identifies the sender by which key
+     verifies, and rejects identity mismatches (agent spoofing).
 """
 import json
+import os
+import secrets
 import socket
 import threading
 
@@ -35,14 +42,55 @@ class RemotedServer:
         self.engine = engine or RuleEngine()
         self.vuln = vuln or VulnDetector(FEED_FILE)
         self.ar = ar or ActiveResponse(self.store.data_dir)
+        self.keys_file = os.path.join(self.store.data_dir, "agent_keys.json")
+        self._keys = {}          # {agent_name: hex_key}
+        self._key_owner = {}     # {hex_key: agent_name}
+        self._load_keys()
 
+    # ---------- per-agent key registry ----------
+    def _load_keys(self):
+        if os.path.exists(self.keys_file):
+            with open(self.keys_file, "r", encoding="utf-8") as f:
+                self._keys = json.load(f)
+            self._key_owner = {k: a for a, k in self._keys.items()}
+
+    def _save_keys(self):
+        with open(self.keys_file, "w", encoding="utf-8") as f:
+            json.dump(self._keys, f, indent=2)
+
+    def _enroll(self, conn, msg, addr):
+        """Issue a unique key to a new agent (like wazuh-authd)."""
+        agent = msg.get("agent", "unknown")
+        new_key = secrets.token_hex(16)
+        self._keys[agent] = new_key
+        self._key_owner[new_key] = agent
+        self._save_keys()
+        self.store.register_agent(agent)
+        protocol.send(conn,
+                      (json.dumps({"type": "enroll_ok", "agent": agent,
+                                   "key": new_key}) + "\n").encode("utf-8"),
+                      key=protocol.KEY)
+        print(f"[remoted] enrolled agent '{agent}' ({addr[0]}) — issued unique key")
+
+    # ---------- network loop ----------
     def _handle_client(self, conn, addr):
         """Read framed protocol messages from one agent until it closes."""
         conn.settimeout(300)
         try:
             while True:
-                plain = protocol.recv(conn)
-                self._process_event(json.loads(plain.decode("utf-8")))
+                plain, key = protocol.recv_with_keys(
+                    conn, list(set(list(self._keys.values()) + [protocol.KEY])))
+                msg = json.loads(plain.decode("utf-8"))
+                if msg.get("type") == "enroll":
+                    self._enroll(conn, msg, addr)
+                    continue
+                # identity check: the key must belong to the claimed agent
+                owner = self._key_owner.get(key)
+                if owner and owner != msg.get("agent"):
+                    print(f"[remoted] SECURITY: key belongs to '{owner}' but "
+                          f"message claims agent '{msg.get('agent')}' — dropping")
+                    break
+                self._process_event(msg)
         except (socket.timeout, ConnectionError, ValueError,
                 json.JSONDecodeError) as e:
             print(f"[remoted] connection {addr} ended: {e}")
@@ -83,7 +131,8 @@ class RemotedServer:
         srv.bind((self.host, self.port))
         srv.listen(5)
         threading.Thread(target=self._accept_loop, args=(srv,), daemon=True).start()
-        print(f"[remoted] listening on {self.host}:{self.port}")
+        print(f"[remoted] listening on {self.host}:{self.port} "
+              f"({len(self._keys)} enrolled agent keys loaded)")
 
     def _accept_loop(self, srv):
         while True:

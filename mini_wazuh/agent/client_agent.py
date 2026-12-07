@@ -1,15 +1,18 @@
 """Client-agent: the endpoint daemon that runs on every monitored host.
 
-Real code: src/client-agent/ — connects to the manager (port 1514),
-runs local modules (logcollector, syscheckd, rootcheck...) and sends
-their events over the encrypted protocol.
+Real code: src/client-agent/ + src/addagent/ — the agent enrolls with the
+manager (receiving a unique key), then connects and streams events from
+its local modules over the encrypted protocol.
 
-New in v2:
-  - heartbeat every cycle -> manager tracks online/offline status
-  - software inventory sent every 12th cycle -> vulnerability detection
-  - all traffic goes through mini_wazuh/protocol.py
+Flow:
+  1. Fresh agent (no key file) -> sends "enroll" with the bootstrap key,
+     receives its unique key, stores it locally.
+  2. Every later run loads the stored key and authenticates silently.
+  3. If the manager was reset (key unknown), the agent clears its key and
+     re-enrolls automatically.
 """
 import json
+import os
 import socket
 import time
 
@@ -39,7 +42,7 @@ class MiniAgent:
 
     def __init__(self, name, manager_host="127.0.0.1", manager_port=1514,
                  watch_dirs=None, log_files=None, ignore_patterns=None,
-                 os_info=""):
+                 os_info="", key_file=None):
         self.name = name
         self.manager_host = manager_host
         self.manager_port = manager_port
@@ -48,7 +51,50 @@ class MiniAgent:
         self.logcollector = LogCollector(log_files)
         self._sock = None
         self._cycles = 0
+        self.key_file = key_file
+        self.key = protocol.KEY      # bootstrap until enrolled
+        self._load_key()
 
+    # ---------- enrollment (os_auth lite) ----------
+    def _load_key(self):
+        if self.key_file and os.path.exists(self.key_file):
+            try:
+                with open(self.key_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if data.get("agent") == self.name and data.get("key"):
+                    self.key = data["key"]
+                    print("[agent] loaded existing enrollment key")
+            except (OSError, json.JSONDecodeError):
+                pass  # corrupted key file -> just re-enroll
+
+    def _save_key(self):
+        if self.key_file:
+            os.makedirs(os.path.dirname(self.key_file), exist_ok=True)
+            with open(self.key_file, "w", encoding="utf-8") as f:
+                json.dump({"agent": self.name, "key": self.key}, f, indent=2)
+
+    def enroll(self):
+        """Ask the manager for a unique key (first contact, bootstrap key)."""
+        self._send_raw({"type": "enroll", "agent": self.name, "data": ""},
+                       key=protocol.KEY)
+        reply = json.loads(protocol.recv(self._sock, key=protocol.KEY)
+                           .decode("utf-8"))
+        if reply.get("type") != "enroll_ok" or not reply.get("key"):
+            raise ValueError("protocol: invalid enrollment reply")
+        self.key = reply["key"]
+        self._save_key()
+        print("[agent] enrolled — unique key received and stored")
+
+    def _clear_key(self):
+        if self.key_file and os.path.exists(self.key_file):
+            try:
+                os.remove(self.key_file)
+            except OSError:
+                pass
+        self.key = protocol.KEY
+        print("[agent] local key cleared — will re-enroll")
+
+    # ---------- transport ----------
     def _connect(self):
         """Connect (and reconnect) to the manager."""
         self._sock = socket.create_connection(
@@ -56,40 +102,54 @@ class MiniAgent:
         print(f"[agent] connected to manager "
               f"{self.manager_host}:{self.manager_port}")
 
+    def _send_raw(self, event, key=None):
+        protocol.send(self._sock,
+                      (json.dumps(event, ensure_ascii=False) + "\n")
+                      .encode("utf-8"),
+                      key=key or self.key)
+
     def _send_safe(self, event):
         try:
             if self._sock is None:
                 self._connect()
-            protocol.send(self._sock,
-                          (json.dumps(event, ensure_ascii=False) + "\n")
-                          .encode("utf-8"))
+            self._send_raw(event)
         except OSError:
             print("[agent] connection lost, retrying next cycle")
             self._sock = None
 
+    # ---------- main loop ----------
     def start(self, interval=5.0):
-        """Main agent loop: heartbeat + FIM + logs (+ periodic inventory)."""
+        """Main agent loop: enroll -> heartbeat + FIM + logs + inventory."""
         print(f"[agent] starting as '{self.name}' "
               f"(watching: {', '.join(self.syscheck.watch_dirs)})")
         while True:
             self._cycles += 1
-            self._send_safe({"type": "heartbeat", "agent": self.name, "data": ""})
+            try:
+                if self._sock is None:
+                    self._connect()
+                if self.key == protocol.KEY:
+                    self.enroll()          # fresh agent: get a unique key
 
-            for ev in self.syscheck.scan():
-                self._send_safe({"type": "integrity", "agent": self.name,
-                                 "data": json.dumps(ev, ensure_ascii=False)})
-
-            for path, line in self.logcollector.collect_new_lines():
-                self._send_safe({"type": "log", "agent": self.name,
-                                 "data": f"{path}: {line}"})
-
-            if self._cycles % self.INVENTORY_EVERY == 0:
-                print("[agent] sending software inventory...")
-                self._send_safe({
-                    "type": "inventory", "agent": self.name,
-                    "data": json.dumps({"packages": collect_packages()}),
-                })
-
+                self._send_raw({"type": "heartbeat", "agent": self.name,
+                                "data": ""})
+                for ev in self.syscheck.scan():
+                    self._send_raw({"type": "integrity", "agent": self.name,
+                                    "data": json.dumps(ev, ensure_ascii=False)})
+                for path, line in self.logcollector.collect_new_lines():
+                    self._send_raw({"type": "log", "agent": self.name,
+                                    "data": f"{path}: {line}"})
+                if self._cycles % self.INVENTORY_EVERY == 0:
+                    print("[agent] sending software inventory...")
+                    self._send_raw({
+                        "type": "inventory", "agent": self.name,
+                        "data": json.dumps({"packages": collect_packages()}),
+                    })
+            except (OSError, ValueError) as e:
+                print(f"[agent] connection problem ({e}) — will retry")
+                self._sock = None
+                if self.key != protocol.KEY:
+                    # manager probably restarted with a fresh data dir
+                    self._clear_key()
             time.sleep(interval)
 
 

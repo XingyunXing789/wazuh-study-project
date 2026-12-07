@@ -62,6 +62,21 @@ class TestEngine(unittest.TestCase):
         alerts = self.engine.analyze(log_event("Failed password"))
         self.assertFalse(any(a["rule"]["id"] == 100005 for a in alerts))
 
+    def test_cross_agent_correlation(self):
+        # rule 100008 counts failures from ALL agents together (6 in 120s)
+        for agent in ("agent-1", "agent-2", "agent-3", "agent-1", "agent-2"):
+            alerts = self.engine.analyze(log_event("Failed password", agent=agent))
+            self.assertFalse(any(a["rule"]["id"] == 100008 for a in alerts))
+        # 6th failure, on yet another agent -> distributed attack detected
+        alerts = self.engine.analyze(log_event("Failed password", agent="agent-3"))
+        self.assertTrue(any(a["rule"]["id"] == 100008 for a in alerts))
+
+    def test_mitre_tag_passthrough(self):
+        alerts = self.engine.analyze(log_event("Failed password for admin"))
+        self.assertEqual(alerts[0]["rule"]["mitre"]["id"], "T1110")
+        alerts = self.engine.analyze(log_event("service started ok"))
+        self.assertEqual(alerts, [])
+
 
 class TestProtocol(unittest.TestCase):
     def test_round_trip(self):

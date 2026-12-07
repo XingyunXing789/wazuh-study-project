@@ -68,13 +68,17 @@ def cmd_agents(_):
 
 def cmd_rules(_):
     for r in get("/rules")["data"]:
-        extra = []
+        suffix = ""
+        extras = []
         if r.get("frequency"):
-            extra.append(f"frequency {r['frequency']['count']}/{r['frequency']['seconds']}s")
+            extras.append(f"frequency {r['frequency']['count']}/{r['frequency']['seconds']}s")
         if r.get("response"):
-            extra.append(f"response={r['response']}")
-        suffix = f"  ({', '.join(extra)})" if extra else ""
-        print(f"[{r['id']}] L{r['level']:<2} {r['name']:<22} {r['description']}{suffix}")
+            extras.append(f"response={r['response']}")
+        if r.get("mitre"):
+            extras.append(f"MITRE {r['mitre']['id']} {r['mitre']['name']}")
+        if extras:
+            suffix = f"  ({', '.join(extras)})"
+        print(f"[{r['id']}] L{r['level']:<2} {r['name']:<26} {r['description']}{suffix}")
 
 
 def cmd_reload(_):

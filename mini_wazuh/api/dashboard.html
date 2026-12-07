@@ -188,7 +188,8 @@ async function refresh() {
 
     document.querySelector("#t-rules tbody").innerHTML = rules.data.map(r => `
       <tr><td>${r.id}</td><td>${badgeLevel(r.level)}</td>
-      <td>${r.name}${r.response ? ` <span class="badge b-high">${r.response}</span>` : ""}</td>
+      <td>${r.name}${r.response ? ` <span class="badge b-high">${r.response}</span>` : ""}${
+        r.mitre ? ` <span class="badge b-low">${r.mitre.id} ${r.mitre.name}</span>` : ""}</td>
       <td class="wrap">${r.description}</td></tr>`).join("");
   } catch (e) {
     document.getElementById("livedot").classList.remove("ok");

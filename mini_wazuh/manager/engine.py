@@ -34,7 +34,14 @@ class RuleEngine:
         self._counters = {}
 
     def _frequency_reached(self, rule, agent, freq):
-        """True when this rule matched `count` times within `seconds` for agent."""
+        """True when this rule matched `count` times within `seconds`.
+
+        Cross-agent correlation: rules with "correlate": "all_agents" share
+        ONE counter across every agent (key ("*")) — so 3 failures on two
+        different agents count together, like a distributed attack.
+        """
+        if rule.get("correlate") == "all_agents":
+            agent = "*"
         key = (rule["id"], agent)
         now = time.time()
         window = self._counters.setdefault(key, collections.deque())
@@ -66,6 +73,8 @@ class RuleEngine:
             }
             if "response" in rule:
                 alert_rule["response"] = rule["response"]
+            if "mitre" in rule:
+                alert_rule["mitre"] = rule["mitre"]
             alerts.append({
                 "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "rule": alert_rule,

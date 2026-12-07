@@ -21,6 +21,7 @@
     "name": "file_deleted",
     "applies_to": "integrity",
     "pattern": "\"action\":\\s*\"deleted\"",
+    "mitre": { "id": "T1485", "tactic": "Impact", "name": "Data Destruction" },
     "description": "Watched file was deleted (possible tampering)"
   },
   {
@@ -29,6 +30,7 @@
     "name": "auth_failure",
     "applies_to": "log",
     "pattern": "(?i)(failed password|authentication failure)",
+    "mitre": { "id": "T1110", "tactic": "Credential Access", "name": "Brute Force" },
     "description": "Single authentication failure detected (like sshd rule 5710)"
   },
   {
@@ -39,6 +41,7 @@
     "pattern": "(?i)(failed password|authentication failure)",
     "frequency": { "count": 3, "seconds": 60 },
     "response": "block_ip",
+    "mitre": { "id": "T1110.001", "tactic": "Credential Access", "name": "Password Guessing" },
     "description": "Multiple authentication failures: brute-force attempt (like sshd rule 5712) — triggers active response"
   },
   {
@@ -57,5 +60,17 @@
     "pattern": "(?i)\\berror\\b",
     "frequency": { "count": 3, "seconds": 30 },
     "description": "Repeated errors within 30 seconds — recurring system failure (burst detection)"
+  },
+  {
+    "id": 100008,
+    "level": 12,
+    "name": "distributed_brute_force",
+    "applies_to": "log",
+    "pattern": "(?i)(failed password|authentication failure)",
+    "frequency": { "count": 6, "seconds": 120 },
+    "correlate": "all_agents",
+    "response": "block_ip",
+    "mitre": { "id": "T1110.003", "tactic": "Credential Access", "name": "Password Spraying" },
+    "description": "Auth failures aggregated across ALL agents — distributed attack (cross-agent correlation)"
   }
 ]

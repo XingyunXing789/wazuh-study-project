@@ -132,3 +132,33 @@ class Store:
             "high_severity": sum(c for lvl, c in by_level.items()
                                  if lvl is not None and lvl >= 10),
         }
+
+    def analytics(self):
+        """Data for the dashboard charts.
+
+        - per_minute: alert count for each of the last 60 minutes
+          (bucket key = 'YYYY-MM-DD HH:MM', matching the stored timestamp text)
+        - top_rules: noisiest rules, like Wazuh dashboards' top rule widget
+        """
+        with self.lock, self._connect() as db:
+            rows = dict(db.execute(
+                "SELECT substr(timestamp, 1, 16), COUNT(*) FROM alerts"
+                " GROUP BY 1").fetchall())
+            top_rules = db.execute(
+                "SELECT rule_id, rule_name, COUNT(*) AS c FROM alerts"
+                " GROUP BY rule_id, rule_name ORDER BY c DESC LIMIT 5"
+            ).fetchall()
+            by_level = dict(db.execute(
+                "SELECT rule_level, COUNT(*) FROM alerts GROUP BY rule_level"
+            ).fetchall())
+        now = time.time()
+        per_minute = []
+        for i in range(59, -1, -1):
+            key = time.strftime("%Y-%m-%d %H:%M", time.localtime(now - i * 60))
+            per_minute.append({"bucket": key[11:], "count": rows.get(key, 0)})
+        return {
+            "per_minute": per_minute,
+            "top_rules": [{"rule_id": r[0], "rule_name": r[1], "count": r[2]}
+                          for r in top_rules],
+            "by_level": {str(k): v for k, v in by_level.items()},
+        }

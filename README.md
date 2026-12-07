@@ -22,7 +22,7 @@ written in pure Python (standard library only, zero dependencies).
 | Vulnerability detection lite (package inventory vs CVE feed) | `mini_wazuh/manager/vuln.py` | `src/wazuh_modules/vulnerability_scanner/` |
 | Agent registry in **SQLite** + heartbeat/offline detection | `mini_wazuh/manager/store.py` | `src/wazuh_db/` |
 | REST API on port **55000** | `mini_wazuh/api/server.py` | `api/` + `framework/` |
-| Web dashboard (auto-refresh, vanilla JS) | `mini_wazuh/api/dashboard.html` | `wazuh-dashboard` |
+| Web dashboard (auto-refresh, analytics charts) | `mini_wazuh/api/dashboard.html` | `wazuh-dashboard` |
 | CLI client | `mw.py` | `manage_agents` / `wazuh-control` |
 
 ## Quickstart
@@ -86,6 +86,7 @@ python tests/smoke_test.py                # end-to-end (alt ports, temp data dir
 | GET | `/agents` | agents + online/offline status |
 | GET | `/alerts?limit=N` | latest alerts |
 | GET | `/rules` | loaded rules |
+| GET | `/analytics` | per-minute alert counts, severity distribution, top rules |
 | POST | `/agents` | manual registration |
 | POST | `/rules/reload` | reload ruleset |
 

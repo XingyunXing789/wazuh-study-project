@@ -54,6 +54,8 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._send(200, {"data": self.engine.rules})
         elif route == "/stats":
             self._send(200, self.store.stats())
+        elif route == "/analytics":
+            self._send(200, self.store.analytics())
         else:
             self._send(404, {"error": f"unknown route {route}"})
 

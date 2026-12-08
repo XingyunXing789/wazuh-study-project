@@ -26,7 +26,7 @@ written in pure Python (standard library only by default; an optional
 | Event receiver on port **1514** | `mini_wazuh/manager/remoted.py` | `src/remoted/` |
 | **Alert deduplication** (identical alerts folded within a window, ×N badge) | `store.save_alert` | indexer aggregation |
 | **Alert text search** (`?q=` + dashboard search box) | `store.list_alerts` | API query filters |
-| **Alert acknowledgment** (triage: `ack` badge, unacked stat) | `store.ack_alerts` | alert status in the Wazuh UI |
+| **Alert acknowledgment** (bulk checkboxes + ack badge, unacked stat) | `store.ack_alerts` + dashboard | alert status in the Wazuh UI |
 | **Alert pagination** (`/alerts?offset=`) | `api/server.py` | API pagination |
 | Rule engine with regex rules, **frequency** rules and **cross-agent correlation** | `mini_wazuh/manager/engine.py` | `src/engine/` (v5) / `analysisd` (v4) |
 | **Rule tester** (dry-run, counters untouched) | `engine.test` + `POST /rules/test` + `mw.py test` | `wazuh-logtest` |
@@ -48,6 +48,10 @@ python run_manager.py
 
 # terminal 2 — an agent
 python run_agent.py
+
+# extra agents share the same config file via flags
+python run_agent.py --name agent-2 --interval 2
+python run_agent.py --name agent-3 --manager-host 127.0.0.1
 ```
 
 > Optional: `python -m pip install cryptography` upgrades the agent-manager
@@ -168,4 +172,3 @@ tests/          test_engine.py · test_config.py · test_api.py · smoke_test.py
 - multiple agents over the real network (change `manager_host`)
 - push configuration from manager to agents (real Wazuh has agent.conf remoting)
 - TLS certificates for the API instead of a bearer token
-- bulk acknowledge in the dashboard (checkbox column)

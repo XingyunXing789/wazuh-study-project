@@ -86,3 +86,16 @@ def resolve_paths(config, base_dir, path_keys=("watch_dirs", "log_files", "key_f
         elif isinstance(value, str) and value:
             resolved[key] = os.path.join(base_dir, value)
     return resolved
+
+
+def apply_overrides(config, overrides):
+    """Apply non-None command-line overrides onto a loaded config dict.
+
+    Lets one agent config file run several agents, e.g.:
+        python run_agent.py --name agent-2 --interval 2
+    """
+    merged = dict(config)
+    for key, value in overrides.items():
+        if value is not None:
+            merged[key] = value
+    return merged

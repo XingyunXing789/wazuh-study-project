@@ -21,7 +21,7 @@
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
          background: var(--bad); margin-right: 6px; }
   .dot.ok { background: var(--accent); }
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.8rem; margin-bottom: 1.2rem; }
+  .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.8rem; margin-bottom: 1.2rem; }
   .card { background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; padding: 0.9rem 1rem; }
   .card .num { font-size: 1.6rem; font-weight: 700; }
   .card .lbl { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
@@ -44,6 +44,12 @@
             font-size: 0.75rem; border: 1px solid var(--rule);
             border-radius: 6px; }
   .search:focus { outline: 1px solid var(--info); }
+  .toolrow { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.6rem; }
+  .toolrow .search { flex: 1; margin-bottom: 0; }
+  .btn { background: #21262d; color: var(--ink); border: 1px solid var(--rule);
+         border-radius: 6px; padding: 0.38rem 0.7rem; font: inherit;
+         font-size: 0.72rem; cursor: pointer; white-space: nowrap; }
+  .btn:hover { border-color: var(--info); color: var(--info); }
   .bar-row { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.4rem; }
   .bar-lbl { width: 2.2rem; font-size: 0.72rem; color: var(--muted); }
   .bar-track { flex: 1; background: var(--bg); border-radius: 4px; height: 10px; overflow: hidden; }
@@ -62,6 +68,7 @@
     <div class="card"><div class="num" id="s-agents">-</div><div class="lbl">Agents active</div></div>
     <div class="card"><div class="num" id="s-alerts">-</div><div class="lbl">Total alerts</div></div>
     <div class="card"><div class="num" id="s-high">-</div><div class="lbl">High severity (≥10)</div></div>
+    <div class="card"><div class="num" id="s-unacked">-</div><div class="lbl">Unacknowledged</div></div>
     <div class="card"><div class="num" id="s-rules">-</div><div class="lbl">Rules loaded</div></div>
   </div>
 
@@ -86,10 +93,14 @@
   <div class="grid">
     <section>
       <h2>Latest alerts</h2>
-      <input id="search" class="search" autocomplete="off"
-             placeholder="search rule / agent / data…">
+      <div class="toolrow">
+        <input id="search" class="search" autocomplete="off"
+               placeholder="search rule / agent / data…">
+        <button id="ackbtn" class="btn" title="Acknowledge checked alerts">
+          Acknowledge selected</button>
+      </div>
       <table id="t-alerts">
-        <thead><tr><th>Time</th><th>Level</th><th>Rule</th><th>Agent</th><th>Data</th></tr></thead>
+        <thead><tr><th></th><th>Time</th><th>Level</th><th>Rule</th><th>Agent</th><th>Data</th></tr></thead>
         <tbody></tbody>
       </table>
     </section>
@@ -177,6 +188,15 @@ function renderTacticBars(el, byTactic) {
     </div>`).join("") || "<div class='muted'>no alerts yet</div>";
 }
 
+async function postJSON(path, payload) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { ...AUTH, "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
 async function refresh() {
   try {
     const search = (document.getElementById("search").value || "").trim();
@@ -191,6 +211,7 @@ async function refresh() {
       `${stats.active_agents}/${stats.total_agents}`;
     document.getElementById("s-alerts").textContent = stats.total_alerts;
     document.getElementById("s-high").textContent = stats.high_severity;
+    document.getElementById("s-unacked").textContent = stats.unacked;
     document.getElementById("s-rules").textContent = rules.data.length;
 
     renderLine(document.getElementById("linechart"), ana.per_minute);
@@ -201,13 +222,15 @@ async function refresh() {
       .join("") || `<tr><td colspan="2" class="muted">no data</td></tr>`;
 
     document.querySelector("#t-alerts tbody").innerHTML = alerts.data.map(a => `
-      <tr><td>${a.timestamp}</td><td>${badgeLevel(a.rule.level)}</td>
+      <tr><td><input type="checkbox" class="ackbox" value="${a.id}"${
+        a.ack ? " checked disabled" : ""}></td>
+      <td>${a.timestamp}</td><td>${badgeLevel(a.rule.level)}</td>
       <td>${a.rule.id} ${a.rule.name}${a.count > 1
         ? ` <span class="badge b-mid">×${a.count}</span>` : ""}${a.ack
         ? ` <span class="badge b-off">ack</span>` : ""}</td>
       <td>${a.agent}</td>
       <td class="data">${String(a.data).slice(0, 120)}</td></tr>`).join("")
-      || `<tr><td colspan="5" class="data">no alerts yet</td></tr>`;
+      || `<tr><td colspan="6" class="data">no alerts yet</td></tr>`;
 
     document.querySelector("#t-agents tbody").innerHTML = agents.data.map(a => `
       <tr><td>${a.id}</td><td>${a.name}</td><td class="wrap">${a.os || "-"}</td>
@@ -229,6 +252,13 @@ async function refresh() {
 refresh();
 setInterval(refresh, 3000);
 document.getElementById("search").addEventListener("input", refresh);
+document.getElementById("ackbtn").addEventListener("click", async () => {
+  const ids = [...document.querySelectorAll(".ackbox:checked:not(:disabled)")]
+    .map(el => +el.value);
+  if (!ids.length) return;
+  await postJSON("/alerts/ack", { ids });
+  refresh();
+});
 </script>
 </body>
 </html>

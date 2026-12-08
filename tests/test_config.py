@@ -9,8 +9,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from mini_wazuh.config import (DEFAULT_AGENT, load_config, resolve_paths,
-                               save_default_config)
+from mini_wazuh.config import (DEFAULT_AGENT, apply_overrides, load_config,
+                               resolve_paths, save_default_config)
 from mini_wazuh.manager.store import Store
 
 
@@ -61,6 +61,14 @@ class TestConfig(unittest.TestCase):
         self.assertTrue(os.path.isabs(resolved["watch_dirs"][0]))
         self.assertTrue(resolved["watch_dirs"][0].startswith(self.tmp))
         self.assertTrue(os.path.isabs(resolved["key_file"]))
+
+    def test_apply_overrides_ignores_none(self):
+        merged = apply_overrides(DEFAULT_AGENT,
+                                 {"name": "edge-2", "interval": None})
+        self.assertEqual(merged["name"], "edge-2")
+        self.assertEqual(merged["interval"], DEFAULT_AGENT["interval"])
+        # the original defaults must stay untouched
+        self.assertEqual(DEFAULT_AGENT["name"], "mini-agent-1")
 
     def test_save_default_config_round_trip(self):
         path = os.path.join(self.tmp, "agent.conf.json")

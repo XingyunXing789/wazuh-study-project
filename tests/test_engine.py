@@ -127,10 +127,6 @@ class TestRulesReload(unittest.TestCase):
         self.assertIsInstance(engine.rules_mtime(), float)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestDisabledAndTester(unittest.TestCase):
     def test_disabled_rule_is_loaded_but_never_fires(self):
         engine = RuleEngine(disabled={100004})
@@ -160,6 +156,43 @@ class TestDisabledAndTester(unittest.TestCase):
         results = {r["id"]: r for r in engine.test("Failed password")}
         self.assertEqual(results[100004]["note"], "disabled")
         self.assertEqual(engine.test("totally benign line"), [])
+
+
+class TestSeverityDecay(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.mkdtemp(prefix="mw_decay_")
+        self.path = os.path.join(tmp, "rules.json")
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump([{
+                "id": 500, "level": 5, "name": "noise",
+                "applies_to": "log", "pattern": "noise", "description": "d",
+                "decay": {"after": 3, "step": 1, "floor": 2,
+                          "seconds": 60}}], f)
+        self.engine = RuleEngine(rules_file=self.path)
+
+    def _levels(self, count, agent="a1"):
+        levels = []
+        for _ in range(count):
+            levels.extend(a["rule"]["level"] for a in
+                          self.engine.analyze(log_event("noise", agent)))
+        return levels
+
+    def test_decays_after_threshold_and_respects_floor(self):
+        self.assertEqual(self._levels(6), [5, 5, 5, 4, 3, 2])
+
+    def test_decay_counter_is_per_agent(self):
+        self._levels(3, agent="a1")     # a1 used up its free firings
+        self.assertEqual(self._levels(1, agent="a2"), [5])
+
+    def test_decayed_alerts_carry_original_level(self):
+        for _ in range(4):
+            alerts = self.engine.analyze(log_event("noise"))
+        self.assertTrue(alerts[0]["rule"]["decayed"])
+        self.assertEqual(alerts[0]["rule"]["original_level"], 5)
+
+    def test_rule_tester_mentions_decay(self):
+        results = {r["id"]: r for r in self.engine.test("noise")}
+        self.assertIn("decays after 3", results[500]["note"])
 
 
 if __name__ == "__main__":

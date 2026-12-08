@@ -32,6 +32,7 @@ class RuleEngine:
         self.rules = []
         self.disabled = {int(r) for r in (disabled or [])}
         self._counters = {}     # {(rule_id, agent): deque[timestamps]}
+        self._decay = {}        # {(rule_id, agent): deque[timestamps]}
         self._lock = threading.Lock()   # reload vs. analyze threads
         self.load_rules()
 
@@ -50,6 +51,7 @@ class RuleEngine:
         with self._lock:
             self.rules = rules
             self._counters = {}
+            self._decay = {}
 
     def rules_mtime(self):
         """Last modification time of rules.json — used by the auto-reloader."""
@@ -81,6 +83,10 @@ class RuleEngine:
                         f"in {freq['seconds']}s")
             else:
                 note = "fires immediately"
+            decay = rule.get("decay")
+            if decay and rule.get("enabled", True):
+                note += (f"; decays after {decay.get('after', 3)} repeats "
+                         f"(floor L{decay.get('floor', 1)})")
             results.append({
                 "id": rule["id"], "level": rule["level"],
                 "name": rule["name"], "description": rule["description"],
@@ -106,6 +112,34 @@ class RuleEngine:
             window.popleft()
         return len(window) >= freq["count"]
 
+    def _effective_level(self, rule, agent):
+        """Apply optional severity decay for repeated firings.
+
+        rule["decay"] = {"after": N, "step": S, "floor": F, "seconds": T}
+        The first N firings within T seconds keep the full level; each
+        further firing lowers it by S, never below F. Rationale (real SIEM
+        practice): a noisy recurring event should stop screaming at full
+        severity, while staying visible.
+
+        Returns (effective_level, decayed_now).
+        """
+        decay = rule.get("decay")
+        if not decay:
+            return rule["level"], False
+        now = time.time()
+        window = decay.get("seconds", 300)
+        times = self._decay.setdefault((rule["id"], agent),
+                                       collections.deque())
+        while times and now - times[0] > window:
+            times.popleft()
+        times.append(now)
+        excess = len(times) - decay.get("after", 3)
+        if excess <= 0:
+            return rule["level"], False
+        step = decay.get("step", 1)
+        floor = decay.get("floor", 1)
+        return max(floor, rule["level"] - step * excess), True
+
     def analyze(self, event):
         """Check one event against every rule.
 
@@ -125,10 +159,14 @@ class RuleEngine:
             if freq and not self._frequency_reached(rule, event["agent"], freq):
                 continue
 
+            level, decayed = self._effective_level(rule, event["agent"])
             alert_rule = {
-                "id": rule["id"], "level": rule["level"],
+                "id": rule["id"], "level": level,
                 "name": rule["name"], "description": rule["description"],
             }
+            if decayed:
+                alert_rule["original_level"] = rule["level"]
+                alert_rule["decayed"] = True
             if "response" in rule:
                 alert_rule["response"] = rule["response"]
             if "mitre" in rule:

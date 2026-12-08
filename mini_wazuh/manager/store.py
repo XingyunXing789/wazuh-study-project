@@ -49,7 +49,9 @@ class Store:
                     data        TEXT,
                     count       INTEGER DEFAULT 1,
                     last_seen   TEXT,
-                    ack         INTEGER DEFAULT 0
+                    ack         INTEGER DEFAULT 0,
+                    original_level INTEGER,
+                    decayed     INTEGER DEFAULT 0
                 );
             """)
             # Migration for databases created before deduplication existed.
@@ -62,6 +64,10 @@ class Store:
                            " WHERE last_seen IS NULL")
             if "ack" not in cols:
                 db.execute("ALTER TABLE alerts ADD COLUMN ack INTEGER DEFAULT 0")
+            if "original_level" not in cols:
+                db.execute("ALTER TABLE alerts ADD COLUMN original_level INTEGER")
+            if "decayed" not in cols:
+                db.execute("ALTER TABLE alerts ADD COLUMN decayed INTEGER DEFAULT 0")
 
     # ---------- agents (like wazuh-db) ----------
     @staticmethod
@@ -135,11 +141,14 @@ class Store:
                     return {"deduplicated": True, "count": row[1] + 1}
             db.execute(
                 "INSERT INTO alerts(timestamp, rule_id, rule_level, rule_name,"
-                " description, agent, event_type, data, count, last_seen)"
-                " VALUES(?,?,?,?,?,?,?,?,1,?)",
+                " description, agent, event_type, data, count, last_seen,"
+                " original_level, decayed)"
+                " VALUES(?,?,?,?,?,?,?,?,1,?,?,?)",
                 (ts, rule["id"], rule["level"], rule["name"],
                  rule["description"], alert["agent"], alert["event_type"],
-                 alert["data"], ts))
+                 alert["data"], ts,
+                 rule.get("original_level", rule["level"]),
+                 1 if rule.get("decayed") else 0))
         return {"deduplicated": False, "count": 1}
 
     def list_alerts(self, limit=100, offset=0, query=None, ack=None):
@@ -156,8 +165,8 @@ class Store:
             where.append("ack = ?")
             params.append(1 if ack else 0)
         sql = ("SELECT id, timestamp, rule_id, rule_level, rule_name,"
-               " description, agent, event_type, data, count, last_seen, ack"
-               " FROM alerts")
+               " description, agent, event_type, data, count, last_seen, ack,"
+               " original_level, decayed FROM alerts")
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY id DESC LIMIT ? OFFSET ?"
@@ -166,7 +175,10 @@ class Store:
             rows = db.execute(sql, params).fetchall()
         return [{
             "id": r[0], "timestamp": r[1],
-            "rule": {"id": r[2], "level": r[3], "name": r[4], "description": r[5]},
+            "rule": {"id": r[2], "level": r[3], "name": r[4],
+                     "description": r[5],
+                     "original_level": r[12] if r[12] is not None else r[3],
+                     "decayed": bool(r[13])},
             "agent": r[6], "event_type": r[7], "data": r[8],
             "count": r[9] or 1, "last_seen": r[10] or r[1],
             "ack": bool(r[11]),

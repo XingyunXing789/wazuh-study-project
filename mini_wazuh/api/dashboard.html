@@ -224,7 +224,9 @@ async function refresh() {
     document.querySelector("#t-alerts tbody").innerHTML = alerts.data.map(a => `
       <tr><td><input type="checkbox" class="ackbox" value="${a.id}"${
         a.ack ? " checked disabled" : ""}></td>
-      <td>${a.timestamp}</td><td>${badgeLevel(a.rule.level)}</td>
+      <td>${a.timestamp}</td><td>${badgeLevel(a.rule.level)}${
+        a.rule.decayed ? ` <span class="badge b-off"
+        title="decayed from L${a.rule.original_level}">\u2193</span>` : ""}</td>
       <td>${a.rule.id} ${a.rule.name}${a.count > 1
         ? ` <span class="badge b-mid">×${a.count}</span>` : ""}${a.ack
         ? ` <span class="badge b-off">ack</span>` : ""}</td>

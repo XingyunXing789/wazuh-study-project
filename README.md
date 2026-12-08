@@ -27,6 +27,7 @@ written in pure Python (standard library only by default; an optional
 | **Alert deduplication** (identical alerts folded within a window, ×N badge) | `store.save_alert` | indexer aggregation |
 | **Alert text search** (`?q=` + dashboard search box) | `store.list_alerts` | API query filters |
 | **Alert acknowledgment** (bulk checkboxes + ack badge, unacked stat) | `store.ack_alerts` + dashboard | alert status in the Wazuh UI |
+| **Severity decay** (`decay`: level falls on repeated firings, with floor) | `engine._effective_level` | noise suppression in rule tuning |
 | **Alert pagination** (`/alerts?offset=`) | `api/server.py` | API pagination |
 | Rule engine with regex rules, **frequency** rules and **cross-agent correlation** | `mini_wazuh/manager/engine.py` | `src/engine/` (v5) / `analysisd` (v4) |
 | **Rule tester** (dry-run, counters untouched) | `engine.test` + `POST /rules/test` + `mw.py test` | `wazuh-logtest` |
@@ -124,7 +125,9 @@ Two JSON files, designed like `ossec.conf` but beginner-friendly:
   `applies_to` (`log`/`integrity`), regex `pattern`, optional
   `frequency` (`{"count": N, "seconds": T}`), optional `"correlate": "all_agents"`
   (one shared counter across every agent — distributed-attack detection), optional
-  `response` (`block_ip`) and optional `mitre` (`{"id", "tactic", "name"}`).
+  `decay` (`{"after": N, "step": S, "floor": L, "seconds": T}` — lower the level
+  on repeated firings), optional `response` (`block_ip`) and optional `mitre`
+  (`{"id", "tactic", "name"}`).
   Hot-reload with `python mw.py reload` or `POST /rules/reload`.
 - **CVE feed**: `mini_wazuh/ruleset/vuln_feed.json` — matched against the agent's
   Python package inventory every minute.
@@ -168,7 +171,7 @@ tests/          test_engine.py · test_config.py · test_api.py · smoke_test.py
 
 ## Ideas for your own improvements
 
-- severity decay: lower a rule's level when the same event repeats benignly
 - multiple agents over the real network (change `manager_host`)
 - push configuration from manager to agents (real Wazuh has agent.conf remoting)
 - TLS certificates for the API instead of a bearer token
+- rule groups / tags for dashboard filtering

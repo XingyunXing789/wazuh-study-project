@@ -142,6 +142,30 @@ class TestDedupAndPagination(unittest.TestCase):
         store.save_alert(self._alert(agent="a2"))
         self.assertEqual(len(store.list_alerts()), 2)
 
+    def test_decay_metadata_round_trip(self):
+        store = Store(data_dir=self.tmp, dedup_window=0)
+        store.save_alert({
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "rule": {"id": 100006, "level": 4, "name": "generic_error",
+                     "description": "d", "original_level": 5,
+                     "decayed": True},
+            "agent": "a1", "event_type": "log", "data": "error: noisy"})
+        row = store.list_alerts()[0]
+        self.assertEqual(row["rule"]["level"], 4)
+        self.assertEqual(row["rule"]["original_level"], 5)
+        self.assertTrue(row["rule"]["decayed"])
+
+        # alerts without decay metadata report the normal level
+        store.save_alert({
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "rule": {"id": 100004, "level": 5, "name": "auth_failure",
+                     "description": "d"},
+            "agent": "a1", "event_type": "log", "data": "failed password"})
+        plain = [r for r in store.list_alerts()
+                 if r["rule"]["id"] == 100004][0]
+        self.assertEqual(plain["rule"]["original_level"], 5)
+        self.assertFalse(plain["rule"]["decayed"])
+
     def test_pagination(self):
         store = Store(data_dir=self.tmp, dedup_window=0)
         for i in range(3):

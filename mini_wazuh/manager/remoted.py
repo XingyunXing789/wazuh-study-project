@@ -4,15 +4,15 @@ Real code: src/remoted/ + src/os_auth/ — the manager listens on port
 1514, identifies agents by their per-agent keys, and the auth service
 issues new keys at enrollment.
 
-Our flow (os_auth lite):
-  1. A fresh agent connects and sends {"type": "enroll", ...} encrypted
-     with the shared bootstrap key.
-  2. The manager generates a unique random key for that agent, persists
-     it to data/agent_keys.json, and replies (still over the bootstrap
-     key).
-  3. From then on, every message from that agent must carry a valid HMAC
-     under its own key — the manager identifies the sender by which key
-     verifies, and rejects identity mismatches (agent spoofing).
+This module is TRANSPORT ONLY. It knows nothing about rules, alerts,
+storage or active response — it only:
+  1. accepts connections and reads framed protocol messages,
+  2. owns identity: enrollment + the per-agent key registry,
+  3. hands every authenticated event to `on_event` (injected).
+
+All policy (what happens to an event) lives in manager/pipeline.py and
+is wired in run_manager.py, the composition root. This mirrors real
+Wazuh: `remoted` ships events inward; `analysisd`/`engine` decide.
 """
 import json
 import os
@@ -21,28 +21,25 @@ import socket
 import threading
 
 from .. import protocol
-from .active_response import ActiveResponse
-from .engine import RuleEngine
-from .store import Store
-from .vuln import VulnDetector
-
-FEED_FILE = __import__("os").path.join(
-    __import__("os").path.dirname(__import__("os").path.abspath(__file__)),
-    "..", "ruleset", "vuln_feed.json")
 
 
 class RemotedServer:
-    """Accepts agent connections, feeds events to the engine, stores alerts."""
+    """Accepts agent connections, feeds events to an injected callback."""
 
-    def __init__(self, host="127.0.0.1", port=1514, store=None, engine=None,
-                 vuln=None, ar=None):
+    def __init__(self, host="127.0.0.1", port=1514, data_dir=None,
+                 on_event=None, on_enroll=None):
+        if on_event is None:
+            raise ValueError("RemotedServer needs an on_event callback — "
+                             "wire one in the composition root "
+                             "(see manager/pipeline.py)")
         self.host = host
         self.port = port
-        self.store = store or Store()
-        self.engine = engine or RuleEngine()
-        self.vuln = vuln or VulnDetector(FEED_FILE)
-        self.ar = ar or ActiveResponse(self.store.data_dir)
-        self.keys_file = os.path.join(self.store.data_dir, "agent_keys.json")
+        self.on_event = on_event
+        self.on_enroll = on_enroll or (lambda agent: None)
+        self.data_dir = data_dir or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "data")
+        os.makedirs(self.data_dir, exist_ok=True)
+        self.keys_file = os.path.join(self.data_dir, "agent_keys.json")
         self._keys = {}          # {agent_name: hex_key}
         self._key_owner = {}     # {hex_key: agent_name}
         self._load_keys()
@@ -65,7 +62,7 @@ class RemotedServer:
         self._keys[agent] = new_key
         self._key_owner[new_key] = agent
         self._save_keys()
-        self.store.register_agent(agent)
+        self.on_enroll(agent)   # let the composition root react
         protocol.send(conn,
                       (json.dumps({"type": "enroll_ok", "agent": agent,
                                    "key": new_key}) + "\n").encode("utf-8"),
@@ -90,41 +87,12 @@ class RemotedServer:
                     print(f"[remoted] SECURITY: key belongs to '{owner}' but "
                           f"message claims agent '{msg.get('agent')}' — dropping")
                     break
-                self._process_event(msg)
+                self.on_event(msg)
         except (socket.timeout, ConnectionError, ValueError,
                 json.JSONDecodeError) as e:
             print(f"[remoted] connection {addr} ended: {e}")
         finally:
             conn.close()
-
-    def _fire(self, alert):
-        """Store, log and (if configured) actively respond to one alert."""
-        result = self.store.save_alert(alert)
-        suffix = (f" [duplicate x{result['count']}]"
-                  if result.get("deduplicated") else "")
-        print(f"[remoted] ALERT level {alert['rule']['level']}: "
-              f"{alert['rule']['name']} (agent={alert['agent']}){suffix}")
-        self.ar.execute(alert)
-
-    def _process_event(self, event):
-        agent = event.get("agent", "unknown")
-        etype = event.get("type", "log")
-
-        # Every event acts as a heartbeat and auto-enrolls new agents.
-        self.store.register_agent(agent)
-
-        if etype == "heartbeat":
-            return  # nothing else to do
-
-        if etype == "inventory":
-            packages = json.loads(event["data"])["packages"]
-            for alert in self.vuln.check(agent, packages):
-                self._fire(alert)
-            return
-
-        # log / integrity events go through the rule engine
-        for alert in self.engine.analyze(event):
-            self._fire(alert)
 
     def start(self):
         """Start listening in a background thread (like the real daemon)."""

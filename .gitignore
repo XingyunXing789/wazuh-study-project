@@ -8,3 +8,6 @@ mini_wazuh/watched/
 
 # IDE / tooling artifacts
 .trae-html-share-packages/
+
+# local-only docs (do not publish)
+wazuh-study-docs/

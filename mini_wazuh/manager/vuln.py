@@ -11,6 +11,9 @@ import json
 import os
 import time
 
+FEED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "..", "ruleset", "vuln_feed.json")
+
 
 def version_tuple(version):
     """'1.26.5' -> (1, 26, 5); non-numeric suffixes are ignored."""

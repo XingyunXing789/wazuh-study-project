@@ -19,8 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mini_wazuh import protocol
 from mini_wazuh.api.server import start_api
 from mini_wazuh.config import DEFAULT_MANAGER, load_config, resolve_paths
-from mini_wazuh.manager.active_response import ActiveResponse
 from mini_wazuh.manager.engine import RuleEngine
+from mini_wazuh.manager.pipeline import EventPipeline
 from mini_wazuh.manager.remoted import RemotedServer
 from mini_wazuh.manager.store import Store
 
@@ -53,9 +53,14 @@ def main():
 
     store = Store(data_dir=cfg["data_dir"], dedup_window=cfg["dedup_window"])
     engine = RuleEngine(disabled=cfg["disabled_rules"])
-    ar = ActiveResponse(store.data_dir)
+
+    # Composition root: transport (remoted) knows nothing about policy;
+    # the pipeline owns every decision. See manager/pipeline.py.
+    pipeline = EventPipeline(store=store, engine=engine)
     remoted = RemotedServer(host=cfg["host"], port=cfg["remote_port"],
-                            store=store, engine=engine, ar=ar)
+                            data_dir=cfg["data_dir"],
+                            on_event=pipeline.handle_event,
+                            on_enroll=store.register_agent)
 
     print("=" * 62)
     print("Mini-Wazuh Manager v3  (press Ctrl+C to stop)")
@@ -69,7 +74,7 @@ def main():
     if cfg["auto_reload"]:
         threading.Thread(target=_watch_rules, args=(engine,), daemon=True).start()
         print("[engine] auto-reload enabled (rules.json polled every 2s)")
-    print(f"[vulndb] {len(remoted.vuln.feed)} CVE feed entries loaded")
+    print(f"[vulndb] {len(pipeline.vuln.feed)} CVE feed entries loaded")
     print(f"[store ] SQLite database: {store.db_path}")
     print(f"[store ] alert dedup window: "
           f"{cfg['dedup_window']}s" if cfg["dedup_window"] else

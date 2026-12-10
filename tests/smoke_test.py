@@ -21,9 +21,10 @@ from mini_wazuh.agent.client_agent import MiniAgent
 from mini_wazuh.api.server import start_api
 from mini_wazuh.manager.active_response import ActiveResponse
 from mini_wazuh.manager.engine import RuleEngine
-from mini_wazuh.manager.remoted import FEED_FILE, RemotedServer
+from mini_wazuh.manager.pipeline import EventPipeline
+from mini_wazuh.manager.remoted import RemotedServer
 from mini_wazuh.manager.store import Store
-from mini_wazuh.manager.vuln import VulnDetector
+from mini_wazuh.manager.vuln import FEED_FILE, VulnDetector
 
 PORT_REMOTE, PORT_API = 1515, 55001
 tmp = tempfile.mkdtemp(prefix="mini_wazuh_test_")
@@ -31,8 +32,11 @@ tmp = tempfile.mkdtemp(prefix="mini_wazuh_test_")
 store = Store(data_dir=tmp)
 engine = RuleEngine()
 ar = ActiveResponse(store.data_dir)
-remoted = RemotedServer(port=PORT_REMOTE, store=store, engine=engine,
-                        vuln=VulnDetector(FEED_FILE), ar=ar)
+pipeline = EventPipeline(store=store, engine=engine,
+                         vuln=VulnDetector(FEED_FILE), ar=ar)
+remoted = RemotedServer(port=PORT_REMOTE, data_dir=tmp,
+                        on_event=pipeline.handle_event,
+                        on_enroll=store.register_agent)
 remoted.start()
 start_api(port=PORT_API, store=store, engine=engine)
 time.sleep(0.5)

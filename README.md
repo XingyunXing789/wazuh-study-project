@@ -28,6 +28,7 @@ written in pure Python (standard library only by default; an optional
 | **Alert text search** (`?q=` + dashboard search box) | `store.list_alerts` | API query filters |
 | **Alert acknowledgment** (bulk checkboxes + ack badge, unacked stat) | `store.ack_alerts` + dashboard | alert status in the Wazuh UI |
 | **Severity decay** (`decay`: level falls on repeated firings, with floor) | `engine._effective_level` | noise suppression in rule tuning |
+| **Decoders** (raw log -> structured fields: program, user, srcip) | `manager/decoders.py` + `engine._fields_match` | analysisd decoder chain |
 | **Alert pagination** (`/alerts?offset=`) | `api/server.py` | API pagination |
 | Rule engine with regex rules, **frequency** rules and **cross-agent correlation** | `mini_wazuh/manager/engine.py` | `src/engine/` (v5) / `analysisd` (v4) |
 | **Rule tester** (dry-run, counters untouched) | `engine.test` + `POST /rules/test` + `mw.py test` | `wazuh-logtest` |
@@ -126,7 +127,9 @@ Two JSON files, designed like `ossec.conf` but beginner-friendly:
   `frequency` (`{"count": N, "seconds": T}`), optional `"correlate": "all_agents"`
   (one shared counter across every agent — distributed-attack detection), optional
   `decay` (`{"after": N, "step": S, "floor": L, "seconds": T}` — lower the level
-  on repeated firings), optional `response` (`block_ip`) and optional `mitre`
+  on repeated firings), optional `fields` (decoded-field conditions, e.g.
+  `{"program": "sshd"}` — the rule only fires when the decoder tagged the line
+  with that program), optional `response` (`block_ip`) and optional `mitre`
   (`{"id", "tactic", "name"}`).
   Hot-reload with `python mw.py reload` or `POST /rules/reload`.
 - **CVE feed**: `mini_wazuh/ruleset/vuln_feed.json` — matched against the agent's

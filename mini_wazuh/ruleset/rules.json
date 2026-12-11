@@ -30,8 +30,9 @@
     "name": "auth_failure",
     "applies_to": "log",
     "pattern": "(?i)(failed password|authentication failure)",
+    "fields": { "program": "sshd" },
     "mitre": { "id": "T1110", "tactic": "Credential Access", "name": "Brute Force" },
-    "description": "Single authentication failure detected (like sshd rule 5710)"
+    "description": "Single sshd authentication failure detected (like sshd rule 5710)"
   },
   {
     "id": 100005,
@@ -39,6 +40,7 @@
     "name": "brute_force_attempt",
     "applies_to": "log",
     "pattern": "(?i)(failed password|authentication failure)",
+    "fields": { "program": "sshd" },
     "frequency": { "count": 3, "seconds": 60 },
     "response": "block_ip",
     "mitre": { "id": "T1110.001", "tactic": "Credential Access", "name": "Password Guessing" },
@@ -68,6 +70,7 @@
     "name": "distributed_brute_force",
     "applies_to": "log",
     "pattern": "(?i)(failed password|authentication failure)",
+    "fields": { "program": "sshd" },
     "frequency": { "count": 6, "seconds": 120 },
     "correlate": "all_agents",
     "response": "block_ip",

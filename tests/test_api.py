@@ -124,7 +124,7 @@ class ApiTest(unittest.TestCase):
 
     def test_rule_tester(self):
         _status, _ctype, body = self.call("/rules/test", "POST",
-                                          {"text": "Failed password for root"})
+                                          {"text": "Failed password for root from 10.0.0.8"})
         ids = {r["id"] for r in json.loads(body)["data"]}
         self.assertIn(100004, ids)
         self.assertIn(100005, ids)

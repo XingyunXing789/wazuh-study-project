@@ -26,6 +26,25 @@ import time
 RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ruleset", "rules.json")
 
 
+from . import decoders
+
+
+def _fields_match(rule, decoded):
+    """A rule with "fields" only fires if every named decoded field matches.
+
+    Field conditions are exact string matches on values produced by the
+    decoder chain (e.g. {"program": "sshd"}). Rules without "fields"
+    match any decoded event — the decode stage only enriches, never
+    blocks, unless the rule asks for specific fields.
+    """
+    wanted = rule.get("fields")
+    if not wanted:
+        return True
+    if not decoded:
+        return False
+    return all(decoded.get(k) == v for k, v in wanted.items())
+
+
 class RuleEngine:
     def __init__(self, rules_file=RULES_FILE, disabled=None):
         self.rules_file = rules_file
@@ -70,10 +89,15 @@ class RuleEngine:
         instead of firing, so testing never skews live detection state.
         """
         results = []
+        fake_event = {"type": event_type, "agent": "tester", "data": text}
+        decoders.decode_event(fake_event)
+        decoded = fake_event.get("decoded")
         for rule in self.rules:
             if rule.get("applies_to") != event_type:
                 continue
             if not re.search(rule["pattern"], text):
+                continue
+            if not _fields_match(rule, decoded):
                 continue
             freq = rule.get("frequency")
             if not rule.get("enabled", True):
@@ -148,12 +172,16 @@ class RuleEngine:
         Returns a list of alert dicts (usually 0 or 1 alert).
         """
         alerts = []
+        decoders.decode_event(event)   # decode-then-match, like analysisd
+        decoded = event.get("decoded")
         for rule in self.rules:
             if not rule.get("enabled", True):
                 continue
             if rule.get("applies_to") != event["type"]:
                 continue
             if not re.search(rule["pattern"], str(event["data"])):
+                continue
+            if not _fields_match(rule, decoded):
                 continue
             freq = rule.get("frequency")
             if freq and not self._frequency_reached(rule, event["agent"], freq):

@@ -21,6 +21,7 @@ from mini_wazuh.api.server import start_api
 from mini_wazuh.config import DEFAULT_MANAGER, load_config, resolve_paths
 from mini_wazuh.manager.engine import RuleEngine
 from mini_wazuh.manager.pipeline import EventPipeline
+from mini_wazuh.manager.queue import EventQueue
 from mini_wazuh.manager.remoted import RemotedServer
 from mini_wazuh.manager.store import Store
 
@@ -55,11 +56,14 @@ def main():
     engine = RuleEngine(disabled=cfg["disabled_rules"])
 
     # Composition root: transport (remoted) knows nothing about policy;
-    # the pipeline owns every decision. See manager/pipeline.py.
+    # the pipeline owns every decision. The queue decouples receivers
+    # from processing so bursts of agents cannot stall them.
     pipeline = EventPipeline(store=store, engine=engine)
+    event_queue = EventQueue(on_event=pipeline.handle_event,
+                             maxsize=cfg.get("event_queue_size", 1000))
     remoted = RemotedServer(host=cfg["host"], port=cfg["remote_port"],
                             data_dir=cfg["data_dir"],
-                            on_event=pipeline.handle_event,
+                            on_event=event_queue.submit,
                             on_enroll=store.register_agent,
                             shared_config_file=os.path.join(
                                 BASE, "mini_wazuh", "shared",
@@ -78,6 +82,8 @@ def main():
         threading.Thread(target=_watch_rules, args=(engine,), daemon=True).start()
         print("[engine] auto-reload enabled (rules.json polled every 2s)")
     print(f"[vulndb] {len(pipeline.vuln.feed)} CVE feed entries loaded")
+    print(f"[queue ] event queue: capacity {event_queue.stats()['capacity']}"
+          f" (drop-oldest on overflow)")
     print(f"[store ] SQLite database: {store.db_path}")
     print(f"[store ] alert dedup window: "
           f"{cfg['dedup_window']}s" if cfg["dedup_window"] else

@@ -30,6 +30,7 @@ written in pure Python (standard library only by default; an optional
 | **Severity decay** (`decay`: level falls on repeated firings, with floor) | `engine._effective_level` | noise suppression in rule tuning |
 | **Decoders** (raw log -> structured fields: program, user, srcip) | `manager/decoders.py` + `engine._fields_match` | analysisd decoder chain |
 | **Config push** (manager serves `shared/agent.conf.json`; agent applies interval + ignore patterns) | `remoted._send_config` + `agent.request_config` | remoted serving shared agent.conf |
+| **Event queue** (bounded FIFO between receivers and the pipeline, drop-oldest on overflow) | `manager/queue.py` + `run_manager` wiring | remoted -> analysisd queue |
 | **Alert pagination** (`/alerts?offset=`) | `api/server.py` | API pagination |
 | Rule engine with regex rules, **frequency** rules and **cross-agent correlation** | `mini_wazuh/manager/engine.py` | `src/engine/` (v5) / `analysisd` (v4) |
 | **Rule tester** (dry-run, counters untouched) | `engine.test` + `POST /rules/test` + `mw.py test` | `wazuh-logtest` |
@@ -175,7 +176,6 @@ tests/          test_engine.py · test_config.py · test_api.py · smoke_test.py
 
 ## Ideas for your own improvements
 
-- more pushable config keys in `shared/agent.conf.json` (watch intervals per module)
-- queue/batching in the transport for many agents
+- expose queue stats (`processed`, `dropped`) on the dashboard
 - TLS certificates for the API instead of a bearer token
 - rule groups / tags for dashboard filtering

@@ -28,6 +28,8 @@ from mini_wazuh.manager.vuln import FEED_FILE, VulnDetector
 
 PORT_REMOTE, PORT_API = 1515, 55001
 tmp = tempfile.mkdtemp(prefix="mini_wazuh_test_")
+SHARED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                      "mini_wazuh", "shared", "agent.conf.json")
 
 store = Store(data_dir=tmp)
 engine = RuleEngine()
@@ -36,7 +38,8 @@ pipeline = EventPipeline(store=store, engine=engine,
                          vuln=VulnDetector(FEED_FILE), ar=ar)
 remoted = RemotedServer(port=PORT_REMOTE, data_dir=tmp,
                         on_event=pipeline.handle_event,
-                        on_enroll=store.register_agent)
+                        on_enroll=store.register_agent,
+                        shared_config_file=SHARED)
 remoted.start()
 start_api(port=PORT_API, store=store, engine=engine)
 time.sleep(0.5)
@@ -56,6 +59,18 @@ with open(remoted.keys_file, "r", encoding="utf-8") as f:
 assert keys.get("smoke-agent") == agent.key, "manager did not persist the key"
 print(f"[ok] enrollment: unique key issued and persisted "
       f"({len(keys)} agent key on file)")
+
+# 1b) centralized config: the agent fetches the shared config after enroll
+agent._send_raw({"type": "get_config", "agent": "smoke-agent", "data": ""})
+cfg_reply = json.loads(protocol.recv(agent._sock, key=agent.key)
+                       .decode("utf-8"))
+assert cfg_reply.get("type") == "config", "manager did not serve shared config"
+cfg_data = json.loads(cfg_reply.get("data") or "{}")
+assert cfg_data.get("interval"), "shared config missing interval"
+agent.apply_pushed_config(cfg_data)
+assert agent._pushed_interval == float(cfg_data["interval"]), "pushed interval not applied"
+print(f"[ok] config push: served {len(cfg_data)} keys "
+      f"(interval {cfg_data['interval']}s applied)")
 
 def send(event):
     protocol.send(agent._sock, (json.dumps(event) + "\n").encode("utf-8"),

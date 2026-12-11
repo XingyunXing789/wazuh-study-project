@@ -7,8 +7,11 @@ its local modules over the encrypted protocol.
 Flow:
   1. Fresh agent (no key file) -> sends "enroll" with the bootstrap key,
      receives its unique key, stores it locally.
-  2. Every later run loads the stored key and authenticates silently.
-  3. If the manager was reset (key unknown), the agent clears its key and
+  2. After enrolling it requests the centrally managed agent config
+     (like real Wazuh's shared agent.conf served by remoted) and applies
+     behavioral settings: polling interval, ignore patterns.
+  3. Every later run loads the stored key and authenticates silently.
+  4. If the manager was reset (key unknown), the agent clears its key and
      re-enrolls automatically.
 """
 import json
@@ -53,6 +56,7 @@ class MiniAgent:
         self._cycles = 0
         self.key_file = key_file
         self.key = protocol.KEY      # bootstrap until enrolled
+        self._pushed_interval = None  # set by the manager's shared config
         self._load_key()
 
     # ---------- enrollment (os_auth lite) ----------
@@ -94,6 +98,43 @@ class MiniAgent:
         self.key = protocol.KEY
         print("[agent] local key cleared — will re-enroll")
 
+    # ---------- centralized config (shared agent.conf) ----------
+    def apply_pushed_config(self, cfg):
+        """Apply manager-pushed behavioral settings (never paths/identity).
+
+        Real Wazuh keeps connection settings in the local ossec.conf and
+        pushes behavior via a shared agent.conf — we follow the same
+        split: only interval and ignore patterns can be pushed.
+        """
+        if not isinstance(cfg, dict):
+            print("[agent] pushed config is not an object — ignored")
+            return
+        unknown = set(cfg) - {"interval", "ignore_patterns"}
+        if unknown:
+            print("[agent] pushed config has unsupported keys: "
+                  + ", ".join(sorted(unknown)))
+        interval = cfg.get("interval")
+        if isinstance(interval, (int, float)) and interval > 0:
+            self._pushed_interval = float(interval)
+            print(f"[agent] manager config applied: interval={interval}s")
+        patterns = cfg.get("ignore_patterns")
+        if isinstance(patterns, list) and all(
+                isinstance(p, str) for p in patterns):
+            self.syscheck.ignore_patterns = patterns
+            print(f"[agent] manager config applied: "
+                  f"ignore={', '.join(patterns) or 'none'}")
+
+    def request_config(self):
+        """Ask the manager for the shared agent config (after enrollment)."""
+        self._send_raw({"type": "get_config", "agent": self.name, "data": ""})
+        reply = json.loads(protocol.recv(self._sock, key=self.key)
+                           .decode("utf-8"))
+        if reply.get("type") != "config":
+            print("[agent] unexpected config reply — skipped")
+            return
+        cfg = json.loads(reply.get("data") or "{}")
+        self.apply_pushed_config(cfg)
+
     # ---------- transport ----------
     def _connect(self):
         """Connect (and reconnect) to the manager."""
@@ -129,6 +170,7 @@ class MiniAgent:
                     self._connect()
                 if self.key == protocol.KEY:
                     self.enroll()          # fresh agent: get a unique key
+                    self.request_config()  # then fetch the shared config
 
                 self._send_raw({"type": "heartbeat", "agent": self.name,
                                 "data": ""})
@@ -150,7 +192,7 @@ class MiniAgent:
                 if self.key != protocol.KEY:
                     # manager probably restarted with a fresh data dir
                     self._clear_key()
-            time.sleep(interval)
+            time.sleep(self._pushed_interval or interval)
 
 
 def run_agent_in_thread(agent):

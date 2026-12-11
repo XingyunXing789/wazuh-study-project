@@ -27,7 +27,7 @@ class RemotedServer:
     """Accepts agent connections, feeds events to an injected callback."""
 
     def __init__(self, host="127.0.0.1", port=1514, data_dir=None,
-                 on_event=None, on_enroll=None):
+                 on_event=None, on_enroll=None, shared_config_file=None):
         if on_event is None:
             raise ValueError("RemotedServer needs an on_event callback — "
                              "wire one in the composition root "
@@ -36,6 +36,7 @@ class RemotedServer:
         self.port = port
         self.on_event = on_event
         self.on_enroll = on_enroll or (lambda agent: None)
+        self.shared_config_file = shared_config_file
         self.data_dir = data_dir or os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "..", "data")
         os.makedirs(self.data_dir, exist_ok=True)
@@ -69,6 +70,31 @@ class RemotedServer:
                       key=protocol.KEY)
         print(f"[remoted] enrolled agent '{agent}' ({addr[0]}) — issued unique key")
 
+    # ---------- centralized agent config (shared/agent.conf) ----------
+    def _read_shared_config(self):
+        """Load the centrally managed agent config, {} when absent."""
+        if not self.shared_config_file or not os.path.exists(
+                self.shared_config_file):
+            return {}
+        try:
+            with open(self.shared_config_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"[remoted] shared config unreadable ({e}) — sending {{}}")
+            return {}
+
+    def _send_config(self, conn, key):
+        """Reply to a get_config request (like remoted serving agent.conf)."""
+        cfg = self._read_shared_config()
+        protocol.send(conn,
+                      (json.dumps({"type": "config", "agent": "",
+                                   "data": json.dumps(cfg)}) + "\n")
+                      .encode("utf-8"),
+                      key=key)
+        print(f"[remoted] served shared agent config "
+              f"({len(cfg)} keys)")
+
     # ---------- network loop ----------
     def _handle_client(self, conn, addr):
         """Read framed protocol messages from one agent until it closes."""
@@ -80,6 +106,9 @@ class RemotedServer:
                 msg = json.loads(plain.decode("utf-8"))
                 if msg.get("type") == "enroll":
                     self._enroll(conn, msg, addr)
+                    continue
+                if msg.get("type") == "get_config":
+                    self._send_config(conn, key)
                     continue
                 # identity check: the key must belong to the claimed agent
                 owner = self._key_owner.get(key)

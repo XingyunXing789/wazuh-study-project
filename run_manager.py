@@ -60,7 +60,10 @@ def main():
     remoted = RemotedServer(host=cfg["host"], port=cfg["remote_port"],
                             data_dir=cfg["data_dir"],
                             on_event=pipeline.handle_event,
-                            on_enroll=store.register_agent)
+                            on_enroll=store.register_agent,
+                            shared_config_file=os.path.join(
+                                BASE, "mini_wazuh", "shared",
+                                "agent.conf.json"))
 
     print("=" * 62)
     print("Mini-Wazuh Manager v3  (press Ctrl+C to stop)")

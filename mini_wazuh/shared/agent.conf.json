@@ -1,0 +1,4 @@
+{
+  "interval": 4,
+  "ignore_patterns": ["*.tmp", "*.swp"]
+}

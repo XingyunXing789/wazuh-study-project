@@ -55,6 +55,8 @@ class EventPipeline:
                 self.fire(alert)
             return
 
-        # log / integrity events go through the rule engine
+        # log / integrity events go through the rule engine; the engine
+        # decodes the event in place, so decoded fields ride along on alerts
         for alert in self.engine.analyze(event):
+            alert["decoded"] = event.get("decoded")
             self.fire(alert)

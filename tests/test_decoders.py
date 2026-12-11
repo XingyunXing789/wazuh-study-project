@@ -72,5 +72,32 @@ class TestFieldMatching(unittest.TestCase):
         self.assertIn(2, results)
 
 
+class TestDecodedPersistence(unittest.TestCase):
+    def test_store_round_trips_decoded_fields(self):
+        import time as _time
+        from mini_wazuh.manager.store import Store
+        store = Store(data_dir=tempfile.mkdtemp(prefix="mw_dstore_"))
+        store.save_alert({
+            "timestamp": _time.strftime("%Y-%m-%d %H:%M:%S"),
+            "rule": {"id": 100004, "level": 5, "name": "auth_failure",
+                     "description": "d"},
+            "agent": "a1", "event_type": "log", "data": "failed password",
+            "decoded": {"decoder": "sshd_auth", "program": "sshd",
+                        "user": "root", "srcip": "10.0.0.8"}})
+        row = store.list_alerts()[0]
+        self.assertEqual(row["decoded"]["program"], "sshd")
+        self.assertEqual(row["decoded"]["srcip"], "10.0.0.8")
+
+        # alerts without decode metadata come back with decoded=None
+        store.save_alert({
+            "timestamp": _time.strftime("%Y-%m-%d %H:%M:%S"),
+            "rule": {"id": 100001, "level": 3, "name": "file_added",
+                     "description": "d"},
+            "agent": "a1", "event_type": "integrity", "data": "{}"})
+        other = [r for r in store.list_alerts()
+                 if r["rule"]["id"] == 100001][0]
+        self.assertIsNone(other["decoded"])
+
+
 if __name__ == "__main__":
     unittest.main()

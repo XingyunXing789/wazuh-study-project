@@ -188,6 +188,14 @@ function renderTacticBars(el, byTactic) {
     </div>`).join("") || "<div class='muted'>no alerts yet</div>";
 }
 
+function decodedChips(a) {
+  if (!a.decoded) return "";
+  const chips = [a.decoded.program, a.decoded.srcip, a.decoded.user]
+    .filter(Boolean)
+    .map(v => `<span class="badge b-off">${v}</span> `);
+  return chips.join("");
+}
+
 async function postJSON(path, payload) {
   const res = await fetch(path, {
     method: "POST",
@@ -231,7 +239,7 @@ async function refresh() {
         ? ` <span class="badge b-mid">×${a.count}</span>` : ""}${a.ack
         ? ` <span class="badge b-off">ack</span>` : ""}</td>
       <td>${a.agent}</td>
-      <td class="data">${String(a.data).slice(0, 120)}</td></tr>`).join("")
+      <td class="data">${decodedChips(a)}${String(a.data).slice(0, 120)}</td></tr>`).join("")
       || `<tr><td colspan="6" class="data">no alerts yet</td></tr>`;
 
     document.querySelector("#t-agents tbody").innerHTML = agents.data.map(a => `

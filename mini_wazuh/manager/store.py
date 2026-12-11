@@ -6,6 +6,7 @@ Replaced the earlier JSON-file version with SQLite so we learn how a real
 multi-threaded server stores state safely (one connection per operation +
 a lock, which is the simplest correct pattern).
 """
+import json
 import os
 import sqlite3
 import threading
@@ -51,7 +52,8 @@ class Store:
                     last_seen   TEXT,
                     ack         INTEGER DEFAULT 0,
                     original_level INTEGER,
-                    decayed     INTEGER DEFAULT 0
+                    decayed     INTEGER DEFAULT 0,
+                    decoded     TEXT
                 );
             """)
             # Migration for databases created before deduplication existed.
@@ -68,6 +70,8 @@ class Store:
                 db.execute("ALTER TABLE alerts ADD COLUMN original_level INTEGER")
             if "decayed" not in cols:
                 db.execute("ALTER TABLE alerts ADD COLUMN decayed INTEGER DEFAULT 0")
+            if "decoded" not in cols:
+                db.execute("ALTER TABLE alerts ADD COLUMN decoded TEXT")
 
     # ---------- agents (like wazuh-db) ----------
     @staticmethod
@@ -142,13 +146,14 @@ class Store:
             db.execute(
                 "INSERT INTO alerts(timestamp, rule_id, rule_level, rule_name,"
                 " description, agent, event_type, data, count, last_seen,"
-                " original_level, decayed)"
-                " VALUES(?,?,?,?,?,?,?,?,1,?,?,?)",
+                " original_level, decayed, decoded)"
+                " VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?)",
                 (ts, rule["id"], rule["level"], rule["name"],
                  rule["description"], alert["agent"], alert["event_type"],
                  alert["data"], ts,
                  rule.get("original_level", rule["level"]),
-                 1 if rule.get("decayed") else 0))
+                 1 if rule.get("decayed") else 0,
+                 json.dumps(alert["decoded"]) if alert.get("decoded") else None))
         return {"deduplicated": False, "count": 1}
 
     def list_alerts(self, limit=100, offset=0, query=None, ack=None):
@@ -166,7 +171,7 @@ class Store:
             params.append(1 if ack else 0)
         sql = ("SELECT id, timestamp, rule_id, rule_level, rule_name,"
                " description, agent, event_type, data, count, last_seen, ack,"
-               " original_level, decayed FROM alerts")
+               " original_level, decayed, decoded FROM alerts")
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY id DESC LIMIT ? OFFSET ?"
@@ -182,6 +187,7 @@ class Store:
             "agent": r[6], "event_type": r[7], "data": r[8],
             "count": r[9] or 1, "last_seen": r[10] or r[1],
             "ack": bool(r[11]),
+            "decoded": json.loads(r[14]) if r[14] else None,
         } for r in rows]
 
     def ack_alerts(self, alert_ids):

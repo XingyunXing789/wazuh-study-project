@@ -8,8 +8,8 @@ written in pure Python (standard library only by default; an optional
 `cryptography` install enables real AES-256-GCM).
 
 > Study project. Not affiliated with Wazuh; do not use in production.
-> License note: the Wazuh reference project is GPLv2/AGPLv3 — this rebuild is an
-> independent re-implementation for learning, no reference code was copied.
+> Note: the Wazuh reference project is GPLv2/AGPLv3 — this is an independent
+> re-implementation written from scratch for learning; no reference code was copied.
 
 ## What it implements
 
@@ -179,3 +179,9 @@ tests/          test_engine.py · test_config.py · test_api.py · smoke_test.py
 - expose queue stats (`processed`, `dropped`) on the dashboard
 - TLS certificates for the API instead of a bearer token
 - rule groups / tags for dashboard filtering
+
+## License
+
+All rights reserved for now. The license will be decided as the project evolves.
+Feedback, issues and discussions are welcome.
+For permission to use, please open an issue or contact me.
